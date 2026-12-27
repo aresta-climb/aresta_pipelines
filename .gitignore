@@ -1,0 +1,41 @@
+# Dados locais brutos, Parquet, cache e estado (NUNCA enviar ao GitHub)
+dados/
+*.parquet
+*.zip
+*.tar
+*.tar.gz
+*.om
+*.zarr/
+*.csv
+*.binarypb
+*.db
+*.sqlite*
+
+# Segredos, credenciais e arquivos de ambiente
+.env
+.env.*
+*service-account*.json
+*credentials*.json
+*.pem
+*.key
+
+# Ambiente Python
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+dist/
+build/
+
+# Notebooks e checkpoints
+.ipynb_checkpoints/
+
+# Sistema operacional e editores
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

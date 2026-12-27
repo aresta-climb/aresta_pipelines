@@ -3,10 +3,10 @@
 
 """Coletor assíncrono de rodadas isoladas do Open-Meteo AWS S3 (`s3://openmeteo/data_run/`).
 
-Utiliza `OmFileReaderAsync` acoplado a um adaptador leve `HttpxRangeFs` (HTTP Range direto com
-Keep-Alive e cache *single-flight* por arquivo para deduplicar leituras repetidas da LUT do `.om`),
-preservando `reference_time_utc` e `created_at_utc` exatos de `meta.json` e gravando Parquet
-comprimido (`zstd`) particionado por `(modelo, dia)`.
+Utiliza `OmFileReaderAsync` acoplado ao adaptador `HttpxRangeFs` (HTTP Range direto com
+Keep-Alive e cache de blocos alinhados de `64 KiB` *single-flight*), preservando
+`reference_time_utc` e `created_at_utc` exatos de `meta.json` e gravando Parquet (`zstd`)
+particionado por `(modelo, dia)`.
 """
 
 from __future__ import annotations
@@ -22,12 +22,14 @@ import numpy as np
 import polars as pl
 from omfiles import OmFileReaderAsync
 
+from aresta_pipelines.coletores.http_resiliente import requisitar_com_retry
 from aresta_pipelines.configuracao import (
     DIR_PARQUET_MALHA,
     DIR_PARQUET_PREVISOES,
     HORIZONTE_ANALISE_HORAS,
     MAPA_MODELOS_OPEN_METEO,
     URL_OPENMETEO_S3,
+    DefinicaoModeloOpenMeteo,
 )
 
 _NS_S3 = {"s3": "http://s3.amazonaws.com/doc/2006-03-01/"}
@@ -36,10 +38,8 @@ _NS_S3 = {"s3": "http://s3.amazonaws.com/doc/2006-03-01/"}
 class HttpxRangeFs:
     """Adaptador assíncrono (`_size`, `_info`, `_cat_file`) sobre `httpx.AsyncClient`.
 
-    Usa um cache de blocos alinhados (*read-ahead* de `tamanho_bloco` bytes, padrão `64 KiB`)
-    com deduplicação *single-flight*: como `OmFileReaderAsync` emite múltiplos pedidos seriais de
-    ~0,5–2 KB para chunks contíguos da mesma linha e entradas da LUT, cada bloco de 64 KiB absorve
-    dezenas de chamadas em RAM (0 ms) e reduz o total de round-trips HTTP em 10×–30×.
+    Usa cache de blocos alinhados (*read-ahead* de `tamanho_bloco` bytes) com deduplicação
+    *single-flight*, absorvendo dezenas de pedidos contíguos de chunks/LUT em RAM.
     """
 
     def __init__(
@@ -47,10 +47,12 @@ class HttpxRangeFs:
         cliente: httpx.AsyncClient,
         semaforo: asyncio.Semaphore,
         tamanho_bloco: int = 65_536,
+        atraso_retry_s: float = 0.4,
     ):
         self._cliente = cliente
         self._semaforo = semaforo
         self._tamanho_bloco = tamanho_bloco
+        self._atraso_retry_s = atraso_retry_s
         self._tamanho: int | None = None
         self._blocos: dict[int, asyncio.Task[bytes]] = {}
         self.bytes_lidos: int = 0
@@ -60,22 +62,14 @@ class HttpxRangeFs:
         if self._tamanho is not None:
             return self._tamanho
         async with self._semaforo:
-            for tentativa in range(4):
-                try:
-                    resp = await self._cliente.head(path)
-                    if resp.status_code == 404:
-                        raise FileNotFoundError(path)
-                    if resp.status_code in (429, 500, 502, 503, 504) and tentativa < 3:
-                        await asyncio.sleep(0.4 * (tentativa + 1))
-                        continue
-                    resp.raise_for_status()
-                    self._tamanho = int(resp.headers["content-length"])
-                    return self._tamanho
-                except httpx.HTTPError:
-                    if tentativa == 3:
-                        raise
-                    await asyncio.sleep(0.4 * (tentativa + 1))
-        raise RuntimeError(f"Falha ao obter tamanho de {path}")
+            resp = await requisitar_com_retry(
+                self._cliente, "HEAD", path, atraso_retry_s=self._atraso_retry_s
+            )
+            if resp.status_code == 404:
+                raise FileNotFoundError(path)
+            resp.raise_for_status()
+            self._tamanho = int(resp.headers["content-length"])
+            return self._tamanho
 
     async def _info(self, path: str, **kwargs) -> dict[str, object]:
         return {"size": await self._size(path), "type": "file"}
@@ -83,23 +77,19 @@ class HttpxRangeFs:
     async def _buscar_range_http(self, path: str, start: int, end: int) -> bytes:
         headers = {"Range": f"bytes={start}-{end - 1}"}
         async with self._semaforo:
-            for tentativa in range(4):
-                try:
-                    resp = await self._cliente.get(path, headers=headers)
-                    if resp.status_code == 404:
-                        raise FileNotFoundError(path)
-                    if resp.status_code in (429, 500, 502, 503, 504) and tentativa < 3:
-                        await asyncio.sleep(0.4 * (tentativa + 1))
-                        continue
-                    resp.raise_for_status()
-                    self.requisicoes += 1
-                    self.bytes_lidos += len(resp.content)
-                    return resp.content
-                except httpx.HTTPError:
-                    if tentativa == 3:
-                        raise
-                    await asyncio.sleep(0.4 * (tentativa + 1))
-        raise RuntimeError(f"Falha HTTP Range em {path} [{start}:{end}]")
+            resp = await requisitar_com_retry(
+                self._cliente,
+                "GET",
+                path,
+                headers=headers,
+                atraso_retry_s=self._atraso_retry_s,
+            )
+            if resp.status_code == 404:
+                raise FileNotFoundError(path)
+            resp.raise_for_status()
+            self.requisicoes += 1
+            self.bytes_lidos += len(resp.content)
+            return resp.content
 
     async def _obter_bloco(self, path: str, idx_bloco: int, tamanho_arq: int) -> bytes:
         tarefa = self._blocos.get(idx_bloco)
@@ -122,7 +112,6 @@ class HttpxRangeFs:
         e = tamanho_arq if end is None else min(tamanho_arq, end)
         if s >= e:
             return b""
-        # Leituras muito grandes vão direto sem poluir o cache de blocos
         if (e - s) > self._tamanho_bloco * 4:
             return await self._buscar_range_http(path, s, e)
 
@@ -161,9 +150,7 @@ def agrupar_faixas_por_chunk(
 
     for pos in ordem[1:]:
         x = indices_x[pos]
-        chunk_fim = fim // max(1, chunk_x)
-        chunk_novo = x // max(1, chunk_x)
-        if chunk_novo - chunk_fim <= gap_max_chunks:
+        if (x // max(1, chunk_x)) - (fim // max(1, chunk_x)) <= gap_max_chunks:
             fim = x
             posicoes.append(pos)
         else:
@@ -179,25 +166,20 @@ async def listar_rodadas_dia_s3(
     cliente: httpx.AsyncClient,
     modelo_id: str,
     dia: date,
+    url_base_s3: str = URL_OPENMETEO_S3,
+    atraso_retry_s: float = 0.5,
 ) -> list[str]:
     """Lista os prefixos de rodadas (`0000Z`, `0600Z`, `1200Z`, `1800Z`) disponíveis no S3."""
     prefixo = f"data_run/{modelo_id}/{dia.year:04d}/{dia.month:02d}/{dia.day:02d}/"
-    url = f"{URL_OPENMETEO_S3}/?list-type=2&prefix={prefixo}&delimiter=/"
-    for tentativa in range(4):
-        try:
-            resp = await cliente.get(url)
-            resp.raise_for_status()
-            root = ET.fromstring(resp.text)
-            return sorted(
-                el.text.rstrip("/").split("/")[-1]
-                for el in root.findall("s3:CommonPrefixes/s3:Prefix", _NS_S3)
-                if el.text
-            )
-        except httpx.HTTPError:
-            if tentativa == 3:
-                raise
-            await asyncio.sleep(0.5 * (tentativa + 1))
-    return []
+    url = f"{url_base_s3.rstrip('/')}/?list-type=2&prefix={prefixo}&delimiter=/"
+    resp = await requisitar_com_retry(cliente, "GET", url, atraso_retry_s=atraso_retry_s)
+    resp.raise_for_status()
+    root = ET.fromstring(resp.text)
+    return sorted(
+        el.text.rstrip("/").split("/")[-1]
+        for el in root.findall("s3:CommonPrefixes/s3:Prefix", _NS_S3)
+        if el.text
+    )
 
 
 async def _ler_variavel_om(
@@ -209,17 +191,14 @@ async def _ler_variavel_om(
     n_celulas: int,
     n_passos: int,
     gap_max_chunks: int,
+    atraso_retry_s: float,
 ) -> tuple[np.ndarray | None, int]:
     """Lê uma única variável `.om` para todas as células usando HTTP Range deduplicado."""
-    fs_local = HttpxRangeFs(cliente, semaforo)
+    fs_local = HttpxRangeFs(cliente, semaforo, atraso_retry_s=atraso_retry_s)
     try:
         reader = await OmFileReaderAsync.from_fsspec(fs_local, url_om)
     except FileNotFoundError:
         return None, 0
-    except RuntimeError as exc:
-        if "404" in str(exc) or "FileNotFoundError" in str(exc):
-            return None, 0
-        raise
 
     try:
         shape = reader.shape
@@ -231,21 +210,16 @@ async def _ler_variavel_om(
         async def _buscar_faixa(
             y: int, x_ini: int, x_fim: int, xs_sub: list[int], pos_orig: list[int]
         ) -> None:
-            if eh_grade_1d:
-                bloco = await reader.read_array(
-                    (slice(0, 1), slice(x_ini, x_fim + 1), slice(0, n_t))
-                )
-            else:
-                bloco = await reader.read_array(
-                    (slice(y, y + 1), slice(x_ini, x_fim + 1), slice(0, n_t))
-                )
+            fatia_y = slice(0, 1) if eh_grade_1d else slice(y, y + 1)
+            bloco = await reader.read_array((fatia_y, slice(x_ini, x_fim + 1), slice(0, n_t)))
             rel = [x - x_ini for x in xs_sub]
             saida[pos_orig, :] = bloco[0, rel, :]
 
         tarefas = []
         for y, (xs_y, pos_y) in celulas_por_y.items():
-            faixas = agrupar_faixas_por_chunk(xs_y, chunk_x, gap_max_chunks=gap_max_chunks)
-            for x_ini, x_fim, idxs_locais in faixas:
+            for x_ini, x_fim, idxs_locais in agrupar_faixas_por_chunk(
+                xs_y, chunk_x, gap_max_chunks=gap_max_chunks
+            ):
                 xs_sub = [xs_y[i] for i in idxs_locais]
                 pos_orig = [pos_y[i] for i in idxs_locais]
                 tarefas.append(_buscar_faixa(y, x_ini, x_fim, xs_sub, pos_orig))
@@ -254,6 +228,17 @@ async def _ler_variavel_om(
         return saida, fs_local.bytes_lidos
     finally:
         reader.close()
+
+
+def _gap_chunks_para_modelo(spec: DefinicaoModeloOpenMeteo) -> int:
+    if spec.tipo_grade == "icon_icosaedrica":
+        return 10
+    if spec.tipo_grade == "ecmwf_o1280" or spec.modelo_id in (
+        "ncep_gfs013",
+        "ukmo_global_deterministic_10km",
+    ):
+        return 12
+    return 20
 
 
 async def coletar_dia_open_meteo(
@@ -265,9 +250,12 @@ async def coletar_dia_open_meteo(
     sobrescrever: bool = False,
     concorrencia_ranges: int = 64,
     rodadas_filtro: tuple[str, ...] | None = None,
+    url_base_s3: str = URL_OPENMETEO_S3,
+    especificacao_override: DefinicaoModeloOpenMeteo | None = None,
+    atraso_retry_s: float = 0.4,
 ) -> dict[str, object]:
     """Baixa todas as rodadas de `dia` de um modelo em `s3://openmeteo/data_run/` para Parquet."""
-    spec = MAPA_MODELOS_OPEN_METEO[modelo_id]
+    spec = especificacao_override or MAPA_MODELOS_OPEN_METEO[modelo_id]
     eh_grade_1d = spec.tipo_grade in ("ecmwf_o1280", "icon_icosaedrica")
 
     base = dir_saida or (DIR_PARQUET_PREVISOES / "open_meteo" / f"modelo={modelo_id}")
@@ -294,21 +282,21 @@ async def coletar_dia_open_meteo(
         celulas_por_y[y][0].append(x)
         celulas_por_y[y][1].append(pos)
 
-    if spec.tipo_grade == "icon_icosaedrica":
-        gap_chunks = 10
-    elif spec.tipo_grade == "ecmwf_o1280" or modelo_id in ("ncep_gfs013", "ukmo_global_deterministic_10km"):
-        gap_chunks = 12
-    else:
-        gap_chunks = 20  # Em grades 0,15°–0,50°, coalescer a linha do Brasil inteiro usa 1 req/linha!
-
+    gap_chunks = _gap_chunks_para_modelo(spec)
     limites = httpx.Limits(
         max_connections=concorrencia_ranges + 12,
         max_keepalive_connections=concorrencia_ranges,
     )
     bytes_rede_total = 0
 
-    async with httpx.AsyncClient(timeout=45.0, limits=limites) as cliente:
-        rodadas = await listar_rodadas_dia_s3(cliente, modelo_id, dia)
+    async with httpx.AsyncClient(
+        timeout=45.0,
+        limits=limites,
+        transport=httpx.AsyncHTTPTransport(retries=3),
+    ) as cliente:
+        rodadas = await listar_rodadas_dia_s3(
+            cliente, modelo_id, dia, url_base_s3=url_base_s3, atraso_retry_s=atraso_retry_s
+        )
         if rodadas_filtro is not None:
             rodadas = [r for r in rodadas if r in rodadas_filtro]
         if not rodadas:
@@ -326,10 +314,12 @@ async def coletar_dia_open_meteo(
 
         for run in rodadas:
             url_run = (
-                f"{URL_OPENMETEO_S3}/data_run/{modelo_id}/"
+                f"{url_base_s3.rstrip('/')}/data_run/{modelo_id}/"
                 f"{dia.year:04d}/{dia.month:02d}/{dia.day:02d}/{run}"
             )
-            resp_meta = await cliente.get(f"{url_run}/meta.json")
+            resp_meta = await requisitar_com_retry(
+                cliente, "GET", f"{url_run}/meta.json", atraso_retry_s=atraso_retry_s
+            )
             if resp_meta.status_code == 404:
                 continue
             resp_meta.raise_for_status()
@@ -343,9 +333,6 @@ async def coletar_dia_open_meteo(
                 datetime.fromisoformat(v if len(v) > 17 else v.replace("Z", ":00Z"))
                 for v in meta.get("valid_times", [])
             ]
-            if not valid_dts_all:
-                continue
-
             n_passos_alvo = sum(
                 1
                 for dt_v in valid_dts_all
@@ -365,6 +352,7 @@ async def coletar_dia_open_meteo(
                         n_celulas=n_cel,
                         n_passos=n_passos_alvo,
                         gap_max_chunks=gap_chunks,
+                        atraso_retry_s=atraso_retry_s,
                     )
                     for var in spec.variaveis
                 )
@@ -381,10 +369,11 @@ async def coletar_dia_open_meteo(
             vars_encontradas_ultima = sorted(matrizes.keys())
 
             n_t_real = min(m.shape[1] for m in matrizes.values())
-            if n_t_real == len(valid_dts_all) - 1:
-                valid_usados = valid_dts_all[1 : 1 + n_t_real]
-            else:
-                valid_usados = valid_dts_all[:n_t_real]
+            valid_usados = (
+                valid_dts_all[1 : 1 + n_t_real]
+                if n_t_real == len(valid_dts_all) - 1
+                else valid_dts_all[:n_t_real]
+            )
 
             lead_h_list = [
                 round((dt_v - ref_dt).total_seconds() / 3600.0) for dt_v in valid_usados

@@ -11,24 +11,30 @@ from pathlib import Path
 import httpx
 import polars as pl
 
-from aresta_pipelines.configuracao import DIR_BRUTOS_CATALOGOS
+from aresta_pipelines.configuracao import DIR_BRUTOS_CATALOGOS, URL_CEMADEN_CADASTRO_JSONP
+from aresta_pipelines.malha.cadastro_picos import SCHEMA_PONTOS_BASE
 
-URL_CEMADEN_CADASTRO_JSONP = "https://resources.cemaden.gov.br/dados/311_24.json"
+SCHEMA_CEMADEN = {
+    **SCHEMA_PONTOS_BASE,
+    "tipo_estacao": pl.String,
+    "id_estacao_cemaden": pl.Int64,
+}
 
 
 def garantir_cadastro_cemaden(
     caminho_cache: Path | None = None,
     forcar_download: bool = False,
+    url_cadastro: str = URL_CEMADEN_CADASTRO_JSONP,
 ) -> Path:
     """Baixa o JSONP público `311_24.json` do CEMADEN caso não exista em cache local."""
     destino = caminho_cache or (DIR_BRUTOS_CATALOGOS / "cemaden_311_24.json")
     destino.parent.mkdir(parents=True, exist_ok=True)
-    if forcar_download or not destino.exists() or destino.stat().st_size < 10_000:
+    if forcar_download or not destino.exists() or destino.stat().st_size == 0:
         with httpx.Client(
             timeout=30.0,
             headers={"User-Agent": "ArestaPipelines/0.1"},
         ) as cliente:
-            resp = cliente.get(URL_CEMADEN_CADASTRO_JSONP)
+            resp = cliente.get(url_cadastro)
             resp.raise_for_status()
             destino.write_bytes(resp.content)
     return destino
@@ -37,13 +43,13 @@ def garantir_cadastro_cemaden(
 def carregar_estacoes_cemaden(
     caminho_cache: Path | None = None,
     apenas_ativas: bool = True,
+    url_cadastro: str = URL_CEMADEN_CADASTRO_JSONP,
 ) -> pl.DataFrame:
     """Carrega estações do CEMADEN válidas no território brasileiro.
 
-    Quando `apenas_ativas=True`, seleciona estações que reportaram leitura recente
-    (`acumulado is not None`, ~3.934 estações no Brasil).
+    Quando `apenas_ativas=True`, seleciona estações com leitura recente (`acumulado is not None`).
     """
-    arq = garantir_cadastro_cemaden(caminho_cache)
+    arq = garantir_cadastro_cemaden(caminho_cache=caminho_cache, url_cadastro=url_cadastro)
     bruto = arq.read_text(encoding="utf-8", errors="replace").strip()
     inicio = bruto.index("[")
     fim = bruto.rindex("]") + 1
@@ -84,21 +90,5 @@ def carregar_estacoes_cemaden(
             }
         )
 
-    df = pl.DataFrame(
-        registros,
-        schema={
-            "ponto_id": pl.String,
-            "origem": pl.String,
-            "codigo_origem": pl.String,
-            "nome": pl.String,
-            "municipio": pl.String,
-            "uf": pl.String,
-            "latitude": pl.Float64,
-            "longitude": pl.Float64,
-            "altitude_m": pl.Float64,
-            "ativo": pl.Boolean,
-            "tipo_estacao": pl.String,
-            "id_estacao_cemaden": pl.Int64,
-        },
-    )
+    df = pl.DataFrame(registros, schema=SCHEMA_CEMADEN)
     return df.unique(subset=["ponto_id"], keep="first").sort("ponto_id")

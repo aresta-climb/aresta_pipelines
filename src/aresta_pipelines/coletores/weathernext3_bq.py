@@ -1,12 +1,13 @@
 # SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
 # SPDX-License-Identifier: MPL-2.0
 
-"""Estimativa (`dryRun`) e extração opcional do Google DeepMind WeatherNext 3 via BigQuery."""
+"""Estimativa (`dryRun`) do Google DeepMind WeatherNext 3 no BigQuery."""
 
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import Protocol
 
 import polars as pl
 from google.cloud import bigquery
@@ -19,6 +20,18 @@ from aresta_pipelines.configuracao import (
     PROJETO_GCP_WEATHERNEXT,
     TABELA_BQ_WEATHERNEXT,
 )
+
+
+class TrabalhoBigQueryProtocolo(Protocol):
+    """Contrato mínimo de um Job BigQuery retornado por `query()`."""
+
+    total_bytes_processed: int | None
+
+
+class ClienteBigQueryProtocolo(Protocol):
+    """Contrato mínimo do cliente BigQuery para injeção determinística sem mocks."""
+
+    def query(self, query: str, job_config: bigquery.QueryJobConfig) -> TrabalhoBigQueryProtocolo: ...
 
 
 def _montar_wkt_multipoint(df_celulas: pl.DataFrame) -> str:
@@ -91,7 +104,7 @@ def listar_inits_principais(
     data_fim: date = DATA_FIM_RECORTE_A,
     horas_utc: tuple[int, ...] = (0, 6, 12, 18),
 ) -> list[datetime]:
-    """Gera a lista ordenada de rodadas principais (`00/06/12/18Z`) no intervalo inclusivo."""
+    """Gera a lista ordenada de rodadas no intervalo inclusivo."""
     saida: list[datetime] = []
     atual = data_inicio
     while atual <= data_fim:
@@ -107,13 +120,14 @@ def executar_dry_run_weathernext_bq(
     horizonte_horas: int = HORIZONTE_ANALISE_HORAS,
     caminho_celulas: Path | None = None,
     horas_utc: tuple[int, ...] = (0, 6, 12, 18),
+    cliente: ClienteBigQueryProtocolo | None = None,
 ) -> dict[str, object]:
-    """Executa `dryRun=True` ($0,00) no BigQuery para medir o custo exato em bytes/GiB."""
+    """Executa `dryRun=True` ($0,00) no BigQuery para medir o teto pré-clustering em GiB."""
     arq = caminho_celulas or (DIR_PARQUET_MALHA / "celulas_por_modelo" / "weathernext_3.parquet")
     df_cel = pl.read_parquet(arq)
     inits = listar_inits_principais(data_inicio, data_fim, horas_utc)
 
-    cliente = bigquery.Client(project=PROJETO_GCP_WEATHERNEXT)
+    cli = cliente or bigquery.Client(project=PROJETO_GCP_WEATHERNEXT)  # pragma: no cover
     wkt = _montar_wkt_multipoint(df_cel)
     resultados: dict[str, object] = {
         "projeto": PROJETO_GCP_WEATHERNEXT,
@@ -134,7 +148,7 @@ def executar_dry_run_weathernext_bq(
                 bigquery.ScalarQueryParameter("horizonte_max_h", "INT64", horizonte_horas),
             ],
         )
-        job = cliente.query(sql, job_config=job_config)
+        job = cli.query(sql, job_config=job_config)
         bytes_proc = int(job.total_bytes_processed or 0)
         resultados[rotulo] = {
             "bytes_processados": bytes_proc,

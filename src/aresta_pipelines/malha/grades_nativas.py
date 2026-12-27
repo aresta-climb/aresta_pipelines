@@ -3,7 +3,7 @@
 
 """Mapeamento exato entre coordenadas geográficas (lat, lon) e índices de grade nativa.
 
-Reproduz com fidelidade bit-a-bit as fórmulas oficiais do Open-Meteo (`RegularGrid.swift`,
+Reproduz bit-a-bit as fórmulas oficiais do Open-Meteo (`RegularGrid.swift`,
 `GaussianGrid.swift` O1280 e `coordinates.om` icosaédrico do DWD ICON) e a grade global
 `0,10°` do Google DeepMind WeatherNext 3 / PARDIG-NRT.
 """
@@ -67,13 +67,19 @@ class GradeRegularWgs84:
         if not m:
             raise ValueError(f"BBOX não encontrado em crs_wkt: {crs_wkt[:160]}")
         lat_min, lon_min, lat_max, lon_max = (float(g) for g in m.groups())
-        ny, nx = int(shape[0]), int(shape[1])
-        return cls(ny=ny, nx=nx, lat_min=lat_min, lon_min=lon_min, lat_max=lat_max, lon_max=lon_max)
+        return cls(
+            ny=int(shape[0]),
+            nx=int(shape[1]),
+            lat_min=lat_min,
+            lon_min=lon_min,
+            lat_max=lat_max,
+            lon_max=lon_max,
+        )
 
     def mapear(self, lat: float, lon: float) -> CelulaMapeada:
         """Retorna o índice `(y, x)` mais próximo na grade regular."""
-        x = int(round((lon - self.lon_min) / self.dx))
-        y = int(round((lat - self.lat_min) / self.dy))
+        x = round((lon - self.lon_min) / self.dx)
+        y = round((lat - self.lat_min) / self.dy)
         if self.nx * self.dx >= 359.0:
             x = 0 if x == -1 else (self.nx - 1 if x in (self.nx, self.nx + 1) else x)
         if self.ny * self.dy >= 179.0:
@@ -134,8 +140,8 @@ class GradeGaussianaO1280:
         dx = 360.0 / nx
         dx_u = 360.0 / nx_u
 
-        x = int(round(lon / dx))
-        x_u = int(round(lon / dx_u))
+        x = round(lon / dx)
+        x_u = round(lon / dx_u)
 
         p_lat = (lat_lines - y - 1) * dy + dy / 2.0
         p_lon = x * dx
@@ -170,16 +176,19 @@ def _latlon_para_xyz_esfera(lats: np.ndarray, lons: np.ndarray) -> np.ndarray:
 
 
 class GradeIcosaedricaIcon:
-    """Grade icosaédrica nativa do DWD ICON / AICON Global (2.949.120 células) via `coordinates.om`."""
+    """Grade icosaédrica nativa do DWD ICON / AICON Global via `coordinates.om`."""
 
-    URL_COORDINATES_OM = f"{URL_OPENMETEO_S3}/data/dwd_icon_global_native/static/coordinates.om"
-
-    def __init__(self, caminho_coordinates_om: Path | None = None):
+    def __init__(
+        self,
+        caminho_coordinates_om: Path | None = None,
+        url_base_s3: str = URL_OPENMETEO_S3,
+    ):
         caminho = caminho_coordinates_om or (DIR_BRUTOS_GRADES / "dwd_icon_coordinates.om")
         caminho.parent.mkdir(parents=True, exist_ok=True)
-        if not caminho.exists() or caminho.stat().st_size < 1_000_000:
-            with httpx.Client(timeout=120.0) as cliente:
-                resp = cliente.get(self.URL_COORDINATES_OM)
+        if not caminho.exists() or caminho.stat().st_size == 0:
+            url = f"{url_base_s3.rstrip('/')}/data/dwd_icon_global_native/static/coordinates.om"
+            with httpx.Client(timeout=120.0, transport=httpx.HTTPTransport(retries=3)) as cliente:
+                resp = cliente.get(url)
                 resp.raise_for_status()
                 caminho.write_bytes(resp.content)
 
@@ -187,7 +196,6 @@ class GradeIcosaedricaIcon:
             lats = r.get_child_by_name("lat")[0, :]
             lons = r.get_child_by_name("lon")[0, :]
 
-        # Recorte América do Sul / Brasil com folga de 2° para construir KDTree instantaneamente
         mascara = (lats >= -36.0) & (lats <= 8.0) & (lons >= -76.0) & (lons <= -32.0)
         self._indices_globais = np.nonzero(mascara)[0]
         self._lats = lats[self._indices_globais].astype(np.float64)
@@ -219,9 +227,9 @@ class GradeWeatherNext0p1:
 
     def mapear(self, lat: float, lon: float) -> CelulaMapeada:
         """Retorna os índices `(idx_lat, idx_lon)` na grade 0,10° (`lon` em `[0, 360)`)."""
-        idx_lat = max(0, min(self.TOTAL_LATS - 1, int(round((lat + 90.0) * 10.0))))
+        idx_lat = max(0, min(self.TOTAL_LATS - 1, round((lat + 90.0) * 10.0)))
         lon_360 = ((lon % 360.0) + 360.0) % 360.0
-        idx_lon = int(round(lon_360 * 10.0)) % self.TOTAL_LONS
+        idx_lon = round(lon_360 * 10.0) % self.TOTAL_LONS
         lat_c = round(-90.0 + idx_lat * 0.1, 4)
         lon_c_360 = round(idx_lon * 0.1, 4)
         lon_c = round(lon_c_360 - 360.0 if lon_c_360 >= 180.0 else lon_c_360, 4)
@@ -235,28 +243,24 @@ class GradeWeatherNext0p1:
         )
 
 
-def baixar_hsurf_modelo(modelo_id: str) -> Path | None:
-    """Baixa e mantém em cache local `data/{modelo_id}/static/HSURF.om` quando disponível."""
-    # dwd_aicon_global_native compartilha a mesma grade e topografia de dwd_icon_global_native
+def baixar_hsurf_modelo(
+    modelo_id: str,
+    dir_grades: Path = DIR_BRUTOS_GRADES,
+    url_base_s3: str = URL_OPENMETEO_S3,
+) -> Path | None:
+    """Baixa e mantém em cache local `data/{modelo_id}/static/HSURF.om` quando publicado."""
     modelo_alvo = "dwd_icon_global_native" if modelo_id == "dwd_aicon_global_native" else modelo_id
-    destino = DIR_BRUTOS_GRADES / f"{modelo_alvo}_HSURF.om"
+    destino = dir_grades / f"{modelo_alvo}_HSURF.om"
     destino.parent.mkdir(parents=True, exist_ok=True)
-    if destino.exists() and destino.stat().st_size > 100:
+    if destino.exists() and destino.stat().st_size > 0:
         return destino
-    url = f"{URL_OPENMETEO_S3}/data/{modelo_alvo}/static/HSURF.om"
-    transporte = httpx.HTTPTransport(retries=3)
-    with httpx.Client(timeout=60.0, transport=transporte) as cliente:
-        for tentativa in range(4):
-            try:
-                resp = cliente.get(url)
-                if resp.status_code == 404:
-                    return None
-                resp.raise_for_status()
-                destino.write_bytes(resp.content)
-                return destino
-            except httpx.HTTPError:
-                if tentativa == 3:
-                    raise
+    url = f"{url_base_s3.rstrip('/')}/data/{modelo_alvo}/static/HSURF.om"
+    with httpx.Client(timeout=60.0, transport=httpx.HTTPTransport(retries=3)) as cliente:
+        resp = cliente.get(url)
+        if resp.status_code == 404:
+            return None
+        resp.raise_for_status()
+        destino.write_bytes(resp.content)
     return destino
 
 
@@ -265,18 +269,19 @@ def ler_altitudes_hsurf(
     indices_y: list[int],
     indices_x: list[int],
     grade_1d: bool,
+    dir_grades: Path = DIR_BRUTOS_GRADES,
+    url_base_s3: str = URL_OPENMETEO_S3,
 ) -> list[float | None]:
-    """Extrai `altitude_modelo_m` de `HSURF.om` para cada célula mapeada (`-999` vira `None`/mar)."""
-    caminho = baixar_hsurf_modelo(modelo_id)
+    """Extrai `altitude_modelo_m` de `HSURF.om` para cada célula (`-999` / mar vira `None`)."""
+    caminho = baixar_hsurf_modelo(modelo_id, dir_grades=dir_grades, url_base_s3=url_base_s3)
     if caminho is None:
         return [None] * len(indices_x)
     with OmFileReader.from_path(str(caminho)) as r:
         arr = r[:]
+    if not grade_1d and arr.shape[0] == 1:
+        return [None] * len(indices_x)
     altitudes: list[float | None] = []
     for y, x in zip(indices_y, indices_x, strict=True):
         val = float(arr[0, x]) if grade_1d else float(arr[y, x])
-        if not math.isfinite(val) or val <= -900.0:
-            altitudes.append(None)
-        else:
-            altitudes.append(round(val, 1))
+        altitudes.append(None if (not math.isfinite(val) or val <= -900.0) else round(val, 1))
     return altitudes

@@ -1,49 +1,83 @@
 # Aresta Pipelines — Avaliação Histórica de Modelos Meteorológicos
 
-Pipelines locais em Python para baixar, armazenar em **Parquet comprimido (`zstd`)** e avaliar a qualidade histórica dos modelos de previsão meteorológica relevantes para o **Aresta Climb** antes da evolução do pipeline de produção e da calibração dos pesos do consenso de chuva e secagem de rocha.
+Pipelines locais em Python (licença **MPL-2.0**, repositório público) para baixar, armazenar em **Parquet comprimido (`zstd`)** e avaliar a qualidade histórica de todos os modelos de previsão meteorológica relevantes para o **Aresta Climb** antes da evolução do pipeline de produção e da calibração dos pesos do consenso de chuva e secagem de rocha.
 
 > **Privacidade e versionamento:** Toda a pasta `dados/` (Parquet, ZIPs, CSVs brutos, cadastros e relatórios locais) é ignorada no `.gitignore` e **nunca** é enviada ao GitHub. Registros privados do tipo `residencia_camera` jamais são consultados, logados ou versionados.
 
-## Estrutura de Pastas
+## Engenharia e Governança
 
-- `src/aresta_pipelines/`: bibliotecas modulares de ingestão, indexação de grades nativas, auditoria e análise.
-  - `configuracao.py`: constantes do Recorte A (`2026-09-01` a `2026-12-27`), catálogo de modelos e variáveis.
-  - `malha/`: montagem da malha espacial deduplicada (546 estações INMET + estações CEMADEN + 32 picos públicos) e mapeadores de grade nativa (WGS 84 regular, ECMWF O1280 Reduced Gaussian, DWD ICON icosaédrica).
-  - `coletores/`: extratores idempotentes e retomáveis em Parquet (`zstd`):
-    - `inmet.py` — histórico horário INMET 2026 (`2026.zip`)
-    - `open_meteo_s3.py` — rodadas isoladas em `s3://openmeteo/data_run/` via `omfiles` HTTP Range
-    - `weathernext3_gcs.py` — Google DeepMind WeatherNext 3 (`res_0p1`) via GCS Zarr v3 (`$0,00`)
-    - `weathernext3_bq.py` — `dryRun` e consulta BigQuery de referência do WeatherNext 3
-    - `pardig_nrt.py` — PARDIG-NRT (`0,10°`, 15 min, recorte Brasil inteiro)
-    - `cemaden_csv.py` — ingestor dos CSVs baixados manualmente pelo portal CEMADEN (com CAPTCHA)
-  - `auditoria/`: verificação de completude, integridade e cobertura por fonte/modelo.
-  - `analise/`: (Fase 2, após montagem da base) métricas de detecção de chuva, secagem, latência e consenso.
+Este repositório segue integralmente o [AGENTS.md](AGENTS.md):
+- Todo o código, testes e documentação em **português brasileiro** (com cabeçalhos SPDX MPL-2.0).
+- **Espelhamento 1:1** (`modulo.py` ↔ `modulo_test.py`) em `src/aresta_pipelines/`.
+- **100% de cobertura comportamental** exigida em `pyproject.toml` (`--cov-fail-under=100`).
+- **Proibição de mocks** (`unittest.mock`, `MagicMock`, `patch`, `monkeypatch`), utilizando bibliotecas de **Fakes determinísticos** (`src/aresta_pipelines/fakes/`) também testadas em `*_fake_test.py`.
+- **Auditoria estrutural automatizada** em `configuracao_test.py` (espelhamento 1:1, ausência de mocks e ausência de imports de `fakes/` no código de produção).
+
+## Fontes de Dados do Recorte A (`2026-09-01` a `2026-12-27`)
+
+| Fonte | Escopo Espacial / Temporal | Custo | Coletor |
+| --- | --- | --- | --- |
+| **Open-Meteo AWS Open Data** (`s3://openmeteo/data_run/`) | Todos os **15 modelos atmosféricos globais de superfície** cobrindo o Brasil (`ecmwf_ifs`, `ecmwf_ifs025`, `ecmwf_aifs025_single`, `ncep_gfs013`, `ncep_gfs025`, `ncep_aigfs025`, `ncep_hgefs025_ensemble_mean`, `ukmo_global_deterministic_10km`, `cmc_gem_gdps_15km`, `dwd_icon`, `dwd_icon_global_native`, `dwd_aicon_global_native`, `meteofrance_arpege_world025`, `jma_gsm`, `cma_grapes_global`) | \$0,00 | `coletores/open_meteo_s3.py` |
+| **INMET 2026** (`2026.zip`) | Estações automáticas operantes no Recorte A (horário) | \$0,00 | `coletores/inmet.py` |
+| **PARDIG-NRT** (Google DeepMind Zarr v3) | Recorte Brasil inteiro (`lat -34..+5,5`, `lon -74..-34,5`), 15 min esparso | \$0,00 | `coletores/pardig_nrt.py` |
+| **WeatherNext 3** (Google DeepMind GCS Zarr v3 `res_0p1`) | `168 h` (7 dias) nas rodadas `00/06/12/18Z` + `48 h` nas 20 rodadas horárias intermediárias | \$0,00 | `coletores/weathernext3_gcs.py` |
+| **CEMADEN histórico** | CSVs ou ZIPs baixados manualmente pelo portal oficial (com CAPTCHA) | \$0,00 | `coletores/cemaden_csv.py` |
+
+## Estrutura do Projeto
+
+- `src/aresta_pipelines/`:
+  - `configuracao.py`: constantes do Recorte A, catálogo dos 15 modelos Open-Meteo e caminhos locais.
+  - `malha/`: montagem da malha espacial deduplicada (32 picos públicos + estações operantes INMET e CEMADEN) e mapeadores de grade nativa (WGS 84 regular, ECMWF O1280 Reduced Gaussian, DWD ICON/AICON icosaédrica).
+  - `coletores/`: coletores idempotentes e retomáveis em Parquet (`zstd`), além de `weathernext3_bq.py` para auditoria `dryRun` do BigQuery.
+  - `auditoria/`: inventário e validação de sanidade física via **DuckDB** (`resumo_base.py`).
+  - `orquestrador.py`: execução do piloto de 1 dia e do download completo retomável na ordem priorizada por retenção (`Open-Meteo` dos dias mais antigos aos mais novos → `INMET`/`CEMADEN` → `PARDIG-NRT` → `WeatherNext 3`).
+  - `fakes/`: servidor HTTP/Range determinístico e cliente BigQuery fake usados apenas em testes.
 - `scripts/`:
-  - `piloto_recorte_a.py` — teste-piloto de 1 dia por fonte + `dryRun` BigQuery dos 4 meses.
-  - `baixar_recorte_a.py` — download completo retomável do Recorte A.
+  - `piloto_recorte_a.py`: teste-piloto de 1 dia em todas as fontes + validação DuckDB.
+  - `validar_piloto.py`: audita os Parquets já gravados no piloto via DuckDB.
+  - `baixar_recorte_a.py`: download completo retomável do Recorte A.
 - `dados/` (**local apenas — ignorado no Git**):
-  - `brutos/inmet/` — `2026.zip` e CSVs originais
-  - `brutos/cemaden_manual/` — CSVs baixados manualmente no portal do CEMADEN
-  - `brutos/catalogos/` — `indice.binarypb` e cadastros locais (INMET, CEMADEN, picos)
-  - `brutos/grades_estaticas/` — arquivos estáticos (`HSURF.om`, `coordinates.om`) do Open-Meteo
-  - `parquet/malha/` — pontos do Recorte A e tabelas de mapeamento por grade
-  - `parquet/observacoes/{inmet,cemaden,pardig_nrt}/` — observações particionadas (`zstd`)
-  - `parquet/previsoes/{open_meteo,weathernext_3}/` — previsões particionadas por modelo/data (`zstd`)
-  - `piloto/` — artefatos do teste-piloto de 1 dia
-  - `estado/` — manifestos de progresso para retomada idempotente
-  - `relatorios/` — gráficos PNG/HTML e tabelas geradas na fase de avaliação
+  - `brutos/{inmet,cemaden_manual,catalogos,grades_estaticas}/`
+  - `parquet/{malha,observacoes,previsoes}/`
+  - `piloto/`, `estado/`, `relatorios/`
 
 ## Como Executar
 
 ```powershell
+# Instalar dependências
 uv sync
+
+# Rodar toda a suíte comportamental (exige 100% de cobertura) e lint
+uv run pytest --cov=aresta_pipelines --cov-report=term-missing
+uv run ruff check src scripts
+
+# Executar teste-piloto de 1 dia em todas as fontes e validar com DuckDB
 uv run python scripts/piloto_recorte_a.py
+
+# Executar (ou retomar) o download completo do Recorte A
+uv run python scripts/baixar_recorte_a.py
+```
+
+### Ordem e Flags do Download Completo
+
+O `scripts/baixar_recorte_a.py` é 100% idempotente e retomável (arquivos já gravados são pulados automaticamente):
+
+```powershell
+# Baixar tudo na ordem padrão (Open-Meteo mais antigo primeiro -> INMET -> CEMADEN -> PARDIG -> WeatherNext 3)
+uv run python scripts/baixar_recorte_a.py
+
+# Ou selecionar fontes específicas
+uv run python scripts/baixar_recorte_a.py --fontes open_meteo
+uv run python scripts/baixar_recorte_a.py --fontes inmet cemaden pardig weathernext
 ```
 
 ## Download Manual do CEMADEN (CAPTCHA)
 
-Coloque os arquivos CSV baixados manualmente do portal oficial do CEMADEN (Mapa Interativo → Download de Dados Pluviométricos, UF × Mês/Ano em UTC) na pasta:
+O portal oficial do CEMADEN possui CAPTCHA e **nunca** deve ser automatizado:
+- Portal oficial: `https://mapainterativo.cemaden.gov.br/` (menu **Download de Dados Pluviométricos** → selecionar UF e Mês/Ano em UTC).
+
+Salve os arquivos `.csv` ou `.zip` baixados manualmente em:
 
 `dados/brutos/cemaden_manual/`
 
-Os arquivos podem manter o nome original baixado pelo portal (ex.: `MG_2026_09.csv`, `SP_2026_12.csv` ou o padrão exportado pelo site) — o ingestor detecta automaticamente codificação, separador, UF e datas a partir do cabeçalho.
+Ao rodar `uv run python scripts/baixar_recorte_a.py --fontes cemaden`, o ingestor detecta automaticamente delimitador, codificação, UF e datas e grava Parquets particionados em `dados/parquet/observacoes/cemaden/`.

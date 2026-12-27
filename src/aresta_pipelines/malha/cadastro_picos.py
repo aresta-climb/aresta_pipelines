@@ -5,7 +5,7 @@
 
 Decodifica diretamente o wire-format Protobuf de `aresta.Indice` / `aresta.ResumoCroqui`
 (`coordenada.latitude` e `coordenada.longitude` em `sint32` ZigZag × 1e-7 graus),
-sem depender de caminhos externos ao repositório `aresta_pipelines`.
+mantendo o módulo autossuficiente e desacoplado de outros repositórios.
 """
 
 from __future__ import annotations
@@ -17,6 +17,31 @@ import httpx
 import polars as pl
 
 from aresta_pipelines.configuracao import DIR_BRUTOS_CATALOGOS, URL_INDICE_PICOS
+
+_MAPA_NOME_UF: dict[str, str] = {
+    "ACRE": "AC", "ALAGOAS": "AL", "AMAPA": "AP", "AMAPÁ": "AP", "AMAZONAS": "AM",
+    "BAHIA": "BA", "CEARA": "CE", "CEARÁ": "CE", "DISTRITO FEDERAL": "DF",
+    "ESPIRITO SANTO": "ES", "ESPÍRITO SANTO": "ES", "GOIAS": "GO", "GOIÁS": "GO",
+    "MARANHAO": "MA", "MARANHÃO": "MA", "MATO GROSSO": "MT", "MATO GROSSO DO SUL": "MS",
+    "MINAS GERAIS": "MG", "PARA": "PA", "PARÁ": "PA", "PARAIBA": "PB", "PARAÍBA": "PB",
+    "PARANA": "PR", "PARANÁ": "PR", "PERNAMBUCO": "PE", "PIAUI": "PI", "PIAUÍ": "PI",
+    "RIO DE JANEIRO": "RJ", "RIO GRANDE DO NORTE": "RN", "RIO GRANDE DO SUL": "RS",
+    "RONDONIA": "RO", "RONDÔNIA": "RO", "RORAIMA": "RR", "SANTA CATARINA": "SC",
+    "SAO PAULO": "SP", "SÃO PAULO": "SP", "SERGIPE": "SE", "TOCANTINS": "TO",
+}
+
+SCHEMA_PONTOS_BASE = {
+    "ponto_id": pl.String,
+    "origem": pl.String,
+    "codigo_origem": pl.String,
+    "nome": pl.String,
+    "municipio": pl.String,
+    "uf": pl.String,
+    "latitude": pl.Float64,
+    "longitude": pl.Float64,
+    "altitude_m": pl.Float64,
+    "ativo": pl.Boolean,
+}
 
 
 @dataclass(frozen=True)
@@ -30,6 +55,14 @@ class PicoPublico:
     uf: str
     latitude: float
     longitude: float
+
+
+def normalizar_uf(bruto: str) -> str:
+    """Converte sigla ou nome por extenso de estado brasileiro na sigla canônica de 2 letras."""
+    limpo = bruto.strip().upper()
+    if len(limpo) == 2:
+        return limpo
+    return _MAPA_NOME_UF.get(limpo, limpo)
 
 
 def _ler_varint(buf: bytes, pos: int) -> tuple[int, int]:
@@ -88,26 +121,6 @@ def _decodificar_coordenada(buf: bytes) -> tuple[float, float] | None:
     return lat_e7 / 1e7, lon_e7 / 1e7
 
 
-_MAPA_NOME_UF: dict[str, str] = {
-    "ACRE": "AC", "ALAGOAS": "AL", "AMAPA": "AP", "AMAPÁ": "AP", "AMAZONAS": "AM",
-    "BAHIA": "BA", "CEARA": "CE", "CEARÁ": "CE", "DISTRITO FEDERAL": "DF",
-    "ESPIRITO SANTO": "ES", "ESPÍRITO SANTO": "ES", "GOIAS": "GO", "GOIÁS": "GO",
-    "MARANHAO": "MA", "MARANHÃO": "MA", "MATO GROSSO": "MT", "MATO GROSSO DO SUL": "MS",
-    "MINAS GERAIS": "MG", "PARA": "PA", "PARÁ": "PA", "PARAIBA": "PB", "PARAÍBA": "PB",
-    "PARANA": "PR", "PARANÁ": "PR", "PERNAMBUCO": "PE", "PIAUI": "PI", "PIAUÍ": "PI",
-    "RIO DE JANEIRO": "RJ", "RIO GRANDE DO NORTE": "RN", "RIO GRANDE DO SUL": "RS",
-    "RONDONIA": "RO", "RONDÔNIA": "RO", "RORAIMA": "RR", "SANTA CATARINA": "SC",
-    "SAO PAULO": "SP", "SÃO PAULO": "SP", "SERGIPE": "SE", "TOCANTINS": "TO",
-}
-
-
-def _normalizar_uf(bruto: str) -> str:
-    limpo = bruto.strip().upper()
-    if len(limpo) == 2:
-        return limpo
-    return _MAPA_NOME_UF.get(limpo, limpo)
-
-
 def decodificar_indice_binarypb(conteudo: bytes) -> list[PicoPublico]:
     """Decodifica a lista de croquis públicos a partir dos bytes de `indice.binarypb`."""
     picos: list[PicoPublico] = []
@@ -127,7 +140,7 @@ def decodificar_indice_binarypb(conteudo: bytes) -> list[PicoPublico]:
             elif t_sub == 2 and c_sub == 14:
                 cidade = v_sub.decode("utf-8")
             elif t_sub == 2 and c_sub == 15:
-                uf = _normalizar_uf(v_sub.decode("utf-8"))
+                uf = normalizar_uf(v_sub.decode("utf-8"))
             elif t_sub == 2 and c_sub == 10:
                 coord = _decodificar_coordenada(v_sub)
         if croqui_id and coord is not None:
@@ -149,13 +162,14 @@ def decodificar_indice_binarypb(conteudo: bytes) -> list[PicoPublico]:
 def carregar_picos_publicos(
     caminho_cache: Path | None = None,
     forcar_download: bool = False,
+    url_indice: str = URL_INDICE_PICOS,
 ) -> pl.DataFrame:
-    """Garante o cache local de `indice.binarypb` e retorna DataFrame com os 32 picos públicos."""
+    """Garante o cache local de `indice.binarypb` e retorna DataFrame com os picos públicos."""
     destino = caminho_cache or (DIR_BRUTOS_CATALOGOS / "indice.binarypb")
     destino.parent.mkdir(parents=True, exist_ok=True)
     if forcar_download or not destino.exists() or destino.stat().st_size == 0:
         with httpx.Client(timeout=30.0, follow_redirects=True) as cliente:
-            resp = cliente.get(URL_INDICE_PICOS)
+            resp = cliente.get(url_indice)
             resp.raise_for_status()
             destino.write_bytes(resp.content)
     picos = decodificar_indice_binarypb(destino.read_bytes())
@@ -172,16 +186,5 @@ def carregar_picos_publicos(
             "altitude_m": [None] * len(picos),
             "ativo": [True] * len(picos),
         },
-        schema={
-            "ponto_id": pl.String,
-            "origem": pl.String,
-            "codigo_origem": pl.String,
-            "nome": pl.String,
-            "municipio": pl.String,
-            "uf": pl.String,
-            "latitude": pl.Float64,
-            "longitude": pl.Float64,
-            "altitude_m": pl.Float64,
-            "ativo": pl.Boolean,
-        },
+        schema=SCHEMA_PONTOS_BASE,
     )

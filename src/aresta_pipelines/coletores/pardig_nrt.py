@@ -5,7 +5,7 @@
 
 Armazena em formato esparso comprimido (`zstd`): somente células com `chuva_mm > 0` no recorte
 `lat -34..+5.5`, `lon -74..-34.5`, acompanhadas de `quadros.parquet` com o catálogo exato dos
-quadros de 15 min presentes (distinguindo zero físico real de lacuna 404).
+quadros de 15 min presentes (distinguindo zero físico real de lacuna HTTP 404).
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ import numpy as np
 import polars as pl
 import zstandard as zstd
 
+from aresta_pipelines.coletores.http_resiliente import requisitar_com_retry
 from aresta_pipelines.configuracao import (
     BBOX_BRASIL_PARDIG,
     DIR_PARQUET_OBSERVACOES,
@@ -30,15 +31,10 @@ PARDIG_TOTAL_LONS = 3600
 PARDIG_TOTAL_BYTES = PARDIG_TOTAL_LATS * PARDIG_TOTAL_LONS * 4
 FATOR_MH_PARA_MM_15M = 250.0  # 1 m/h * 0.25 h * 1000 mm/m
 
-# Índices exatos do recorte Brasil no grid 0,10° (lat -90..+90, lon 0..359.9)
-IDX_LAT_MIN = int(round((BBOX_BRASIL_PARDIG["lat_min"] + 90.0) * 10.0))  # 560 (-34.0)
-IDX_LAT_MAX = int(round((BBOX_BRASIL_PARDIG["lat_max"] + 90.0) * 10.0))  # 955 (+5.5)
-IDX_LON_MIN = int(round(((BBOX_BRASIL_PARDIG["lon_min"] % 360.0)) * 10.0))  # 2860 (-74.0)
-IDX_LON_MAX = int(round(((BBOX_BRASIL_PARDIG["lon_max"] % 360.0)) * 10.0))  # 3255 (-34.5)
-
-
-def _formatar_carimbo(ts: datetime) -> str:
-    return ts.strftime("%Y%m%dT%H%M%S")
+IDX_LAT_MIN = round((BBOX_BRASIL_PARDIG["lat_min"] + 90.0) * 10.0)  # 560 (-34.0)
+IDX_LAT_MAX = round((BBOX_BRASIL_PARDIG["lat_max"] + 90.0) * 10.0)  # 955 (+5.5)
+IDX_LON_MIN = round((BBOX_BRASIL_PARDIG["lon_min"] % 360.0) * 10.0)  # 2860 (-74.0)
+IDX_LON_MAX = round((BBOX_BRASIL_PARDIG["lon_max"] % 360.0) * 10.0)  # 3255 (-34.5)
 
 
 async def _baixar_quadro(
@@ -46,49 +42,34 @@ async def _baixar_quadro(
     semaforo: asyncio.Semaphore,
     ts: datetime,
     url_base: str,
+    atraso_retry_s: float,
 ) -> tuple[datetime, str, np.ndarray | None, np.ndarray | None, np.ndarray | None]:
-    carimbo = _formatar_carimbo(ts)
+    carimbo = ts.strftime("%Y%m%dT%H%M%S")
     url = f"{url_base}/{carimbo}/predictions.zarr/precipitation/c/0/0"
     async with semaforo:
-        for tentativa in range(3):
-            try:
-                resp = await cliente.get(url)
-                if resp.status_code == 404:
-                    return ts, "ausente_404", None, None, None
-                if resp.status_code in (429, 500, 502, 503, 504) and tentativa < 2:
-                    await asyncio.sleep(0.5 * (tentativa + 1))
-                    continue
-                resp.raise_for_status()
-                bruto = zstd.ZstdDecompressor().decompress(resp.content)
-                if len(bruto) != PARDIG_TOTAL_BYTES:
-                    return ts, f"tamanho_invalido_{len(bruto)}", None, None, None
-                grade = np.frombuffer(bruto, dtype="<f4").reshape(
-                    PARDIG_TOTAL_LATS, PARDIG_TOTAL_LONS
-                )
-                sub = grade[IDX_LAT_MIN : IDX_LAT_MAX + 1, IDX_LON_MIN : IDX_LON_MAX + 1]
-                mm = sub * FATOR_MH_PARA_MM_15M
-                mascara = np.isfinite(mm) & (mm > 0.0)
-                rel_y, rel_x = np.nonzero(mascara)
-                if rel_y.size == 0:
-                    return (
-                        ts,
-                        "ok",
-                        np.empty(0, dtype=np.int16),
-                        np.empty(0, dtype=np.int16),
-                        np.empty(0, dtype=np.float32),
-                    )
-                return (
-                    ts,
-                    "ok",
-                    (rel_y + IDX_LAT_MIN).astype(np.int16),
-                    (rel_x + IDX_LON_MIN).astype(np.int16),
-                    mm[rel_y, rel_x].astype(np.float32),
-                )
-            except httpx.HTTPError:
-                if tentativa == 2:
-                    return ts, "erro_http", None, None, None
-                await asyncio.sleep(0.5 * (tentativa + 1))
-    return ts, "erro_http", None, None, None
+        resp = await requisitar_com_retry(
+            cliente, "GET", url, tentativas=4, atraso_retry_s=atraso_retry_s
+        )
+        if resp.status_code == 404:
+            return ts, "ausente_404", None, None, None
+        resp.raise_for_status()
+        bruto = zstd.ZstdDecompressor().decompress(resp.content)
+        if len(bruto) != PARDIG_TOTAL_BYTES:
+            raise ValueError(
+                f"Chunk PARDIG com tamanho inválido: {len(bruto)} B (esperado {PARDIG_TOTAL_BYTES} B)."
+            )
+        grade = np.frombuffer(bruto, dtype="<f4").reshape(PARDIG_TOTAL_LATS, PARDIG_TOTAL_LONS)
+        sub = grade[IDX_LAT_MIN : IDX_LAT_MAX + 1, IDX_LON_MIN : IDX_LON_MAX + 1]
+        mm = sub * FATOR_MH_PARA_MM_15M
+        mascara = np.isfinite(mm) & (mm > 0.0)
+        rel_y, rel_x = np.nonzero(mascara)
+        return (
+            ts,
+            "ok",
+            (rel_y + IDX_LAT_MIN).astype(np.int16),
+            (rel_x + IDX_LON_MIN).astype(np.int16),
+            mm[rel_y, rel_x].astype(np.float32),
+        )
 
 
 async def coletar_dia_pardig_nrt(
@@ -97,8 +78,10 @@ async def coletar_dia_pardig_nrt(
     concorrencia: int = 16,
     sobrescrever: bool = False,
     url_base: str = URL_PARDIG_NRT_BASE,
+    total_quadros: int = 96,
+    atraso_retry_s: float = 0.5,
 ) -> dict[str, object]:
-    """Baixa todos os 96 quadros de 15 min de `dia` (Brasil inteiro) e grava em Parquet (`zstd`)."""
+    """Baixa os quadros de 15 min de `dia` (Brasil inteiro) e grava em Parquet (`zstd`)."""
     base = dir_saida or (DIR_PARQUET_OBSERVACOES / "pardig_nrt")
     pasta = base / f"ano={dia.year:04d}" / f"mes={dia.month:02d}" / f"dia={dia.day:02d}"
     arq_dados = pasta / "dados.parquet"
@@ -112,19 +95,25 @@ async def coletar_dia_pardig_nrt(
         }
 
     inicio = datetime(dia.year, dia.month, dia.day, 0, 0, tzinfo=UTC)
-    instantes = [inicio + timedelta(minutes=15 * i) for i in range(96)]
+    instantes = [inicio + timedelta(minutes=15 * i) for i in range(total_quadros)]
 
     semaforo = asyncio.Semaphore(concorrencia)
     limites = httpx.Limits(max_connections=concorrencia + 4, max_keepalive_connections=concorrencia)
-    async with httpx.AsyncClient(timeout=30.0, limits=limites) as cliente:
+    async with httpx.AsyncClient(
+        timeout=30.0,
+        limits=limites,
+        transport=httpx.AsyncHTTPTransport(retries=3),
+    ) as cliente:
         resultados = await asyncio.gather(
-            *(_baixar_quadro(cliente, semaforo, ts, url_base.rstrip("/")) for ts in instantes)
+            *(
+                _baixar_quadro(cliente, semaforo, ts, url_base.rstrip("/"), atraso_retry_s)
+                for ts in instantes
+            )
         )
 
     ts_list: list[datetime] = []
     status_list: list[str] = []
     n_pos_list: list[int] = []
-
     col_ts: list[np.ndarray] = []
     col_y: list[np.ndarray] = []
     col_x: list[np.ndarray] = []
@@ -187,7 +176,7 @@ async def coletar_dia_pardig_nrt(
         "dia": dia.isoformat(),
         "status": "ok",
         "quadros_ok": quadros_ok,
-        "quadros_ausentes": 96 - quadros_ok,
+        "quadros_ausentes": total_quadros - quadros_ok,
         "linhas_positivas": df_dados.height,
         "tamanho_bytes": arq_dados.stat().st_size + arq_quadros.stat().st_size,
     }

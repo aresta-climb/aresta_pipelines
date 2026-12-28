@@ -86,3 +86,25 @@ Salve os arquivos `.csv` ou `.zip` baixados manualmente em:
 `dados/brutos/cemaden_manual/`
 
 Ao rodar `uv run python scripts/baixar_recorte_a.py --fontes cemaden`, o ingestor detecta automaticamente delimitador, codificação, UF e datas e grava Parquets particionados em `dados/parquet/observacoes/cemaden/`.
+
+## Coleta Contínua em Produção (GitHub Actions → R2 v2 → Google Drive D-2)
+
+O módulo `src/aresta_pipelines/producao/` alimenta continuamente o bucket privado **Cloudflare R2 (`aresta-clima-historico`)** sob `v2/...`, integrando-se automaticamente ao backup diário `.tar` POSIX `ustar` no Google Drive (`D-2`) e expurgo no R2 (`D-14`) mantidos no `aresta_backend`:
+
+- [`.github/workflows/coletar-datalake-estendido.yml`](.github/workflows/coletar-datalake-estendido.yml) (`*/30` min):
+  - **`s3://openmeteo/data/`** (`$0,00`, zero 429): 14 determinísticos ativos + índices convectivos (`CAPE`/`CIN`/`LI`/`weather_code`) + `precipitation_probability` de 8 ensembles + média/spread completos de `AIGEFS`/`HGEFS`;
+  - **`ensemble-api`** (via proxy `open-meteo-proxy.arestaclimb.com/v1/ensemble` em micro-lotes espaçados): 5 ensembles sem membros no S3 (`icon_global`, `gem_global`, `ukmo_global_ensemble_20km`, `google_weathernext2_ensemble`, `ncep_aigefs025`) + `CAPE` por membro (`ecmwf_ifs025`, `gfs025`), salvando membros brutos de chuva + quantis;
+  - **Dynamical.org Icechunk** (`$0,00`): `ecmwf_ifs_ens` (51 m.), `ecmwf_aifs_ens` (51 m. IA), `noaa_gefs` (31 m.) e `NASA GPM IMERG Late` (30 min);
+  - **Observações em grade:** `NOAA GOES-19 GLM` (raios reais) e `CPTEC/INPE MERGE` (chuva horária via `gribberish`).
+- [`.github/workflows/sincronizar-chirps-datalake.yml`](.github/workflows/sincronizar-chirps-datalake.yml) (`08:00 UTC` diário): sincroniza o **UCSB CHIRPS Preliminary** gravando no R2 se o dia ainda estiver aberto (`< D-2`) ou realizando **append POSIX `ustar`** no `observacoes_AAAA-MM-DD.tar` no Google Drive com atualização atômica de `indice_AAAA-MM-DD.json` (Drive + R2).
+- [`.github/workflows/ci.yml`](.github/workflows/ci.yml): exige **100% de cobertura comportamental** (`pytest --cov`) e `ruff` limpo em todo push/PR.
+
+### Secrets do GitHub Actions (`aresta-climb/aresta_pipelines`)
+
+| Secret | Uso |
+| --- | --- |
+| `R2_DINAMICO_ACCOUNT_ID`, `R2_DINAMICO_ACCESS_KEY_ID`, `R2_DINAMICO_SECRET_ACCESS_KEY`, `R2_BUCKET_HISTORICO` | Escrita no bucket privado `aresta-clima-historico` (`v2/...` e `v2/meta/estado_coleta_estendida.json`) |
+| `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | Leitura em runtime de `pontos_calibracao_privados` (isolados sob `v2/calibracao/`, nunca em código/logs) |
+| `OPEN_METEO_ENSEMBLE_PROXY_URL`, `OPEN_METEO_PROXY_TOKEN` | Rota `https://open-meteo-proxy.arestaclimb.com/v1/ensemble` na `vm-servicos` |
+| `GOOGLE_DRIVE_CLIENT_ID`, `GOOGLE_DRIVE_CLIENT_SECRET`, `GOOGLE_DRIVE_REFRESH_TOKEN`, `GOOGLE_DRIVE_PASTA_RAIZ_ID` | Append POSIX `ustar` do CHIRPS nos `.tar` diários já fechados (`>= D-2`) |
+| `SENTRY_DSN` | Reporte Fail-Fast de falhas por fonte |

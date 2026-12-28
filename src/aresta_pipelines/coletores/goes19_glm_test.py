@@ -50,9 +50,10 @@ def test_extrair_flashes_brasil_netcdf_filtra_qualidade_bbox_e_desempacota_unsig
     assert abs(energias[0] - 250.0) < 1e-3
     assert abs(areas[0] - 12.0) < 1e-3
 
-    # NetCDF sem flashes e só com flashes fora do Brasil retornam None
+    # NetCDF sem flashes, só fora do Brasil ou com offset fill_value (65535 -> NaN) retornam None
     assert extrair_flashes_brasil_netcdf(gerar_netcdf_glm_bytes(prod_s, [])) is None
     assert extrair_flashes_brasil_netcdf(gerar_netcdf_glm_bytes(prod_s, [(40.0, -100.0, 6000, 10, 10, 0)])) is None
+    assert extrair_flashes_brasil_netcdf(gerar_netcdf_glm_bytes(prod_s, [(-19.9, -43.9, 65535, 10, 10, 0)])) is None
 
 
 def test_coletar_dia_goes19_glm_baixa_agrega_grade_e_trata_404_e_dia_seco(tmp_path: Path):

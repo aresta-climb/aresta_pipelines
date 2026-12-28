@@ -72,10 +72,17 @@ def extrair_flashes_brasil_netcdf(
 
         prod_s = float(f["product_time"][()]) + _EPOCA_J2000_S
         off_s = _desempacotar_goes_u16(f["flash_time_offset_of_first_event"], mascara)
-        ts_us = np.round((prod_s + off_s) * 1_000_000.0).astype(np.int64)
-        energia_fj = (_desempacotar_goes_u16(f["flash_energy"], mascara) * 1e15).astype(np.float32)
-        area_km2 = (_desempacotar_goes_u16(f["flash_area"], mascara) / 1e6).astype(np.float32)
-        return ts_us, lats[mascara], lons[mascara], energia_fj, area_km2
+        validos_off = np.isfinite(off_s)
+        if not np.any(validos_off):
+            return None
+        ts_us = np.round((prod_s + off_s[validos_off]) * 1_000_000.0).astype(np.int64)
+        energia_fj = (
+            _desempacotar_goes_u16(f["flash_energy"], mascara)[validos_off] * 1e15
+        ).astype(np.float32)
+        area_km2 = (
+            _desempacotar_goes_u16(f["flash_area"], mascara)[validos_off] / 1e6
+        ).astype(np.float32)
+        return ts_us, lats[mascara][validos_off], lons[mascara][validos_off], energia_fj, area_km2
 
 
 async def listar_chaves_glm_hora(

@@ -1,0 +1,50 @@
+# SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
+# SPDX-License-Identifier: MPL-2.0
+
+name: Sincronizar CHIRPS Preliminary (Append TAR Google Drive 24h)
+
+on:
+  schedule:
+    # Diariamente às 08:00 UTC (2 horas após o arquivador D-2 das 06:00 UTC)
+    - cron: "0 8 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: datalake-chirps-append-drive
+  cancel-in-progress: false
+
+jobs:
+  sincronizar-chirps:
+    name: Coletar CHIRPS e Anexar no TAR Diário (R2 / Google Drive)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PYTHONPATH: "."
+      R2_DINAMICO_ACCOUNT_ID: ${{ secrets.R2_DINAMICO_ACCOUNT_ID }}
+      R2_DINAMICO_ACCESS_KEY_ID: ${{ secrets.R2_DINAMICO_ACCESS_KEY_ID }}
+      R2_DINAMICO_SECRET_ACCESS_KEY: ${{ secrets.R2_DINAMICO_SECRET_ACCESS_KEY }}
+      R2_BUCKET_HISTORICO: ${{ secrets.R2_BUCKET_HISTORICO }}
+      GOOGLE_DRIVE_CLIENT_ID: ${{ secrets.GOOGLE_DRIVE_CLIENT_ID }}
+      GOOGLE_DRIVE_CLIENT_SECRET: ${{ secrets.GOOGLE_DRIVE_CLIENT_SECRET }}
+      GOOGLE_DRIVE_REFRESH_TOKEN: ${{ secrets.GOOGLE_DRIVE_REFRESH_TOKEN }}
+      GOOGLE_DRIVE_PASTA_RAIZ_ID: ${{ secrets.GOOGLE_DRIVE_PASTA_RAIZ_ID }}
+      SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Instalar uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Instalar dependências
+        run: uv sync --frozen --no-dev
+
+      - name: Sincronizar CHIRPS (R2 aberto ou Append POSIX ustar no Google Drive)
+        run: uv run python -u scripts/coletar_datalake_producao.py --somente-chirps

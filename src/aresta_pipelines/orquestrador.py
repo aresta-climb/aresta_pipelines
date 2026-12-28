@@ -22,6 +22,11 @@ from pathlib import Path
 import httpx
 
 from aresta_pipelines.coletores.cemaden_csv import ingerir_csvs_manuais_cemaden
+from aresta_pipelines.coletores.dynamical_zarr import (
+    abrir_grupo_icechunk_http,
+    coletar_dia_previsao_dynamical,
+    coletar_mes_observacao_dynamical,
+)
 from aresta_pipelines.coletores.inmet import ingerir_inmet_recorte
 from aresta_pipelines.coletores.open_meteo_s3 import (
     coletar_dia_open_meteo,
@@ -37,9 +42,12 @@ from aresta_pipelines.configuracao import (
     DATA_INICIO_RECORTE_A,
     DIA_PILOTO_PADRAO,
     DIR_DADOS,
+    FONTES_DYNAMICAL,
     HORIZONTE_ANALISE_HORAS,
     HORIZONTE_INTERMEDIARIO_WN3_HORAS,
+    MAPA_FONTES_DYNAMICAL,
     MAPA_MODELOS_OPEN_METEO,
+    MAPA_MODELOS_OPEN_METEO_CONVECTIVO,
     MODELOS_OPEN_METEO,
     URL_OPENMETEO_S3,
     URL_PARDIG_NRT_BASE,
@@ -55,6 +63,9 @@ ORDEM_FONTES_PADRAO: tuple[str, ...] = (
     "cemaden",
     "pardig",
     "weathernext",
+    "open_meteo_convectivo",
+    "dynamical_obs",
+    "dynamical_previsoes",
 )
 
 # Modelos mais pesados iniciam primeiro em cada dia para evitar cauda ociosa no pool
@@ -220,6 +231,8 @@ async def executar_download_completo(
     particao_indice: int = 0,
     total_particoes: int = 1,
     endereco_local: str | None = None,
+    fontes_dynamical: tuple[str, ...] | None = None,
+    abridor_zarr: Callable[[str], object] = abrir_grupo_icechunk_http,
 ) -> dict[str, object]:
     """Executa o download completo e retomável na ordem: Open-Meteo -> INMET/CEMADEN -> PARDIG -> WN3.
 
@@ -365,5 +378,123 @@ async def executar_download_completo(
         relatorio["weathernext"] = {
             "dias_baixados": sum(1 for st in resultados_wn if st == "ok")
         }
+
+    # 6. Variáveis extras de convecção / risco de raios no Open-Meteo (CAPE, CIN, LI, weather_code)
+    if "open_meteo_convectivo" in fontes:
+        specs_conv = [
+            MAPA_MODELOS_OPEN_METEO_CONVECTIVO[m]
+            for m in modelos_alvo
+            if m in MAPA_MODELOS_OPEN_METEO_CONVECTIVO
+        ]
+        tarefas_conv = [
+            (dia, spec)
+            for dia in iterar_dias(inicio, fim)
+            for spec in specs_conv
+            if (
+                max(inicio, spec.data_inicio_conhecida)
+                <= dia
+                <= (min(fim, spec.data_fim_conhecida) if spec.data_fim_conhecida else fim)
+            )
+        ][particao_indice::total_particoes]
+
+        sem_conv = asyncio.Semaphore(workers_om)
+
+        async def _worker_conv(dia_alvo: date, spec) -> tuple[str, str]:
+            async with sem_conv:
+                t0 = time.perf_counter()
+                r = await coletar_dia_open_meteo(
+                    modelo_id=spec.modelo_id,
+                    dia=dia_alvo,
+                    caminho_celulas=dir_malha / f"{spec.modelo_id}.parquet",
+                    dir_saida=dir_prev / "open_meteo_convectivo" / f"modelo={spec.modelo_id}",
+                    concorrencia_ranges=48,
+                    url_base_s3=url_base_s3,
+                    especificacao_override=spec,
+                    endereco_local=endereco_local,
+                )
+                if r["status"] == "ok":
+                    print(
+                        f"  [OM-CONV {dia_alvo}] {spec.modelo_id:28s} | {time.perf_counter()-t0:5.1f}s | "
+                        f"vars={r.get('variaveis')} | {r.get('tamanho_bytes', 0)/1e6:5.2f} MB",
+                        flush=True,
+                    )
+                return spec.modelo_id, str(r["status"])
+
+        cont_conv: dict[str, int] = {s.modelo_id: 0 for s in specs_conv}
+        for mid, st in await asyncio.gather(*(_worker_conv(d, s) for d, s in tarefas_conv)):
+            if st == "ok":
+                cont_conv[mid] += 1
+        relatorio["open_meteo_convectivo"] = cont_conv
+
+    # 7. Observações de satélite Dynamical.org (NASA IMERG Late + UCSB CHIRPS)
+    dyn_alvo = fontes_dynamical or tuple(f.fonte_id for f in FONTES_DYNAMICAL)
+    if "dynamical_obs" in fontes:
+        specs_obs = [
+            MAPA_FONTES_DYNAMICAL[fid]
+            for fid in dyn_alvo
+            if fid in MAPA_FONTES_DYNAMICAL and MAPA_FONTES_DYNAMICAL[fid].tipo == "observacao"
+        ]
+        meses_unicos = sorted({(d.year, d.month) for d in iterar_dias(inicio, fim)})
+        tarefas_obs = [(spec, ano, mes) for spec in specs_obs for ano, mes in meses_unicos][
+            particao_indice::total_particoes
+        ]
+        grupos_obs: dict[str, object] = {}
+        cont_obs: dict[str, int] = {s.fonte_id: 0 for s in specs_obs}
+        for spec, ano, mes in tarefas_obs:
+            if spec.fonte_id not in grupos_obs:
+                grupos_obs[spec.fonte_id] = abridor_zarr(spec.url_icechunk)
+            t0 = time.perf_counter()
+            r = coletar_mes_observacao_dynamical(
+                fonte_id=spec.fonte_id,
+                ano=ano,
+                mes=mes,
+                data_inicio=max(inicio, spec.data_inicio_alvo),
+                data_fim=min(fim, spec.data_fim_alvo),
+                dir_saida=dir_obs / spec.fonte_id,
+                grupo=grupos_obs[spec.fonte_id],
+            )
+            if r["status"] == "ok":
+                cont_obs[spec.fonte_id] += 1
+                print(
+                    f"  [DYN-OBS {ano:04d}-{mes:02d}] {spec.fonte_id:24s} | {time.perf_counter()-t0:5.1f}s | "
+                    f"q={r.get('quadros')} | pos={r.get('linhas_positivas')} | "
+                    f"{r.get('tamanho_bytes', 0)/1e6:.2f} MB",
+                    flush=True,
+                )
+        relatorio["dynamical_obs"] = cont_obs
+
+    # 8. Ensembles e determinísticos Dynamical.org (IFS ENS 51, AIFS ENS 51, GEFS 31, GFS/AIFS set)
+    if "dynamical_previsoes" in fontes:
+        specs_prev = [
+            MAPA_FONTES_DYNAMICAL[fid]
+            for fid in dyn_alvo
+            if fid in MAPA_FONTES_DYNAMICAL and MAPA_FONTES_DYNAMICAL[fid].tipo != "observacao"
+        ]
+        tarefas_dp = [
+            (spec, dia)
+            for spec in specs_prev
+            for dia in iterar_dias(max(inicio, spec.data_inicio_alvo), min(fim, spec.data_fim_alvo))
+        ][particao_indice::total_particoes]
+        grupos_prev: dict[str, object] = {}
+        cont_dp: dict[str, int] = {s.fonte_id: 0 for s in specs_prev}
+        for spec, dia in tarefas_dp:
+            if spec.fonte_id not in grupos_prev:
+                grupos_prev[spec.fonte_id] = abridor_zarr(spec.url_icechunk)
+            t0 = time.perf_counter()
+            r = coletar_dia_previsao_dynamical(
+                fonte_id=spec.fonte_id,
+                dia=dia,
+                caminho_celulas=dir_malha / "ecmwf_ifs025.parquet",
+                dir_saida=dir_prev / "dynamical" / f"modelo={spec.fonte_id}",
+                grupo=grupos_prev[spec.fonte_id],
+            )
+            if r["status"] == "ok":
+                cont_dp[spec.fonte_id] += 1
+                print(
+                    f"  [DYN-PREV {dia}] {spec.fonte_id:26s} | {time.perf_counter()-t0:5.1f}s | "
+                    f"runs={r.get('rodadas')} | {r.get('tamanho_bytes', 0)/1e6:5.2f} MB",
+                    flush=True,
+                )
+        relatorio["dynamical_previsoes"] = cont_dp
 
     return relatorio

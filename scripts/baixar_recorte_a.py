@@ -15,6 +15,7 @@ from datetime import date
 from aresta_pipelines.configuracao import (
     DATA_FIM_RECORTE_A,
     DATA_INICIO_RECORTE_A,
+    FONTES_DYNAMICAL,
     MODELOS_OPEN_METEO,
 )
 from aresta_pipelines.orquestrador import ORDEM_FONTES_PADRAO, executar_download_completo
@@ -32,6 +33,11 @@ def main() -> None:
         "--modelos",
         nargs="+",
         default=[m.modelo_id for m in MODELOS_OPEN_METEO],
+    )
+    parser.add_argument(
+        "--fontes-dynamical",
+        nargs="+",
+        default=[f.fonte_id for f in FONTES_DYNAMICAL],
     )
     parser.add_argument("--inicio", default=DATA_INICIO_RECORTE_A.isoformat())
     parser.add_argument("--fim", default=DATA_FIM_RECORTE_A.isoformat())
@@ -68,6 +74,8 @@ def main() -> None:
                 *args.fontes,
                 "--modelos",
                 *args.modelos,
+                "--fontes-dynamical",
+                *args.fontes_dynamical,
                 "--inicio",
                 args.inicio,
                 "--fim",
@@ -108,6 +116,7 @@ def main() -> None:
             particao_indice=idx_part,
             total_particoes=total_part,
             endereco_local=endereco_local,
+            fontes_dynamical=tuple(args.fontes_dynamical),
         )
     )
     print(f"[PARTICAO {idx_part}/{total_part}] " + json.dumps(res, ensure_ascii=False, default=str), flush=True)

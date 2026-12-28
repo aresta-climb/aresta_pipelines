@@ -364,6 +364,205 @@ MAPA_MODELOS_OPEN_METEO: dict[str, DefinicaoModeloOpenMeteo] = {
     m.modelo_id: m for m in MODELOS_OPEN_METEO
 }
 
+# Variáveis extras de convecção / risco de raios nos modelos globais do Open-Meteo que as publicam
+MODELOS_OPEN_METEO_CONVECTIVO: tuple[DefinicaoModeloOpenMeteo, ...] = (
+    DefinicaoModeloOpenMeteo(
+        modelo_id="ecmwf_ifs",
+        tipo_grade="ecmwf_o1280",
+        variaveis=("cape", "convective_inhibition"),
+        data_inicio_conhecida=date(2026, 9, 24),
+        observacao="Índices convectivos (CAPE/CIN) do ECMWF IFS O1280",
+    ),
+    DefinicaoModeloOpenMeteo(
+        modelo_id="ecmwf_ifs025",
+        tipo_grade="regular_wgs84",
+        variaveis=("cape",),
+        data_inicio_conhecida=date(2026, 9, 24),
+        observacao="CAPE do ECMWF IFS 0,25°",
+    ),
+    DefinicaoModeloOpenMeteo(
+        modelo_id="ncep_gfs025",
+        tipo_grade="regular_wgs84",
+        variaveis=("convective_inhibition", "lifted_index"),
+        data_inicio_conhecida=date(2026, 9, 24),
+        observacao="CIN e Lifted Index do NOAA GFS 0,25° (CAPE já coletado na tabela principal)",
+    ),
+    DefinicaoModeloOpenMeteo(
+        modelo_id="ukmo_global_deterministic_10km",
+        tipo_grade="regular_wgs84",
+        variaveis=("cape", "convective_inhibition"),
+        data_inicio_conhecida=date(2026, 9, 24),
+        observacao="CAPE/CIN do UK Met Office Global ~10 km",
+    ),
+    DefinicaoModeloOpenMeteo(
+        modelo_id="dwd_icon",
+        tipo_grade="regular_wgs84",
+        variaveis=("cape", "convective_cloud_base", "convective_cloud_top", "weather_code"),
+        data_inicio_conhecida=date(2026, 9, 25),
+        data_fim_conhecida=date(2026, 11, 30),
+        observacao="CAPE, nuvem convectiva e weather_code WMO (95/96/99 = trovoada) DWD ICON regular",
+    ),
+    DefinicaoModeloOpenMeteo(
+        modelo_id="dwd_icon_global_native",
+        tipo_grade="icon_icosaedrica",
+        variaveis=("cape", "convective_cloud_base", "convective_cloud_top", "weather_code"),
+        data_inicio_conhecida=date(2026, 10, 3),
+        observacao="CAPE, nuvem convectiva e weather_code WMO (95/96/99 = trovoada) DWD ICON nativo",
+    ),
+    DefinicaoModeloOpenMeteo(
+        modelo_id="meteofrance_arpege_world025",
+        tipo_grade="regular_wgs84",
+        variaveis=("cape",),
+        data_inicio_conhecida=date(2026, 9, 25),
+        observacao="CAPE do Météo-France ARPEGE Global",
+    ),
+    DefinicaoModeloOpenMeteo(
+        modelo_id="cma_grapes_global",
+        tipo_grade="regular_wgs84",
+        variaveis=("cape", "convective_inhibition", "lifted_index"),
+        data_inicio_conhecida=date(2026, 9, 25),
+        observacao="CAPE, CIN e Lifted Index do CMA GRAPES Global",
+    ),
+)
+
+MAPA_MODELOS_OPEN_METEO_CONVECTIVO: dict[str, DefinicaoModeloOpenMeteo] = {
+    m.modelo_id: m for m in MODELOS_OPEN_METEO_CONVECTIVO
+}
+
+
+@dataclass(frozen=True)
+class DefinicaoFonteDynamical:
+    """Especificação de um dataset Icechunk/Zarr v3 hospedado pela Dynamical.org (`$0,00`)."""
+
+    fonte_id: str
+    tipo: str  # "ensemble" | "deterministico" | "observacao"
+    url_icechunk: str
+    variaveis: tuple[str, ...]
+    data_inicio_alvo: date
+    data_fim_alvo: date
+    passo_padrao_segundos: int | None = None
+    observacao: str = ""
+
+
+FONTES_DYNAMICAL: tuple[DefinicaoFonteDynamical, ...] = (
+    DefinicaoFonteDynamical(
+        fonte_id="ecmwf_ifs_ens",
+        tipo="ensemble",
+        url_icechunk="https://dynamical-ecmwf-ifs-ens.s3.us-west-2.amazonaws.com/ecmwf-ifs-ens-forecast-15-day-0-25-degree/v0.1.0.icechunk",
+        variaveis=(
+            "precipitation_surface",
+            "temperature_2m",
+            "dew_point_temperature_2m",
+            "wind_u_10m",
+            "wind_v_10m",
+            "wind_gust_10m",
+            "total_cloud_cover_atmosphere",
+            "downward_short_wave_radiation_flux_surface",
+            "pressure_reduced_to_mean_sea_level",
+        ),
+        data_inicio_alvo=DATA_INICIO_RECORTE_A,
+        data_fim_alvo=DATA_FIM_RECORTE_A,
+        observacao="ECMWF IFS ENS 51 membros (0,25°, 00Z diário, até 168 h)",
+    ),
+    DefinicaoFonteDynamical(
+        fonte_id="ecmwf_aifs_ens",
+        tipo="ensemble",
+        url_icechunk="https://dynamical-ecmwf-aifs-ens.s3.us-west-2.amazonaws.com/ecmwf-aifs-ens-forecast/v0.1.0.icechunk",
+        variaveis=(
+            "precipitation_surface",
+            "temperature_2m",
+            "dew_point_temperature_2m",
+            "wind_u_10m",
+            "wind_v_10m",
+            "total_cloud_cover_atmosphere",
+            "downward_short_wave_radiation_flux_surface",
+            "pressure_reduced_to_mean_sea_level",
+        ),
+        data_inicio_alvo=DATA_INICIO_RECORTE_A,
+        data_fim_alvo=DATA_FIM_RECORTE_A,
+        observacao="ECMWF AIFS ENS 51 membros IA (0,25°, 00/06/12/18Z, até 168 h)",
+    ),
+    DefinicaoFonteDynamical(
+        fonte_id="noaa_gefs",
+        tipo="ensemble",
+        url_icechunk="https://dynamical-noaa-gefs.s3.us-west-2.amazonaws.com/noaa-gefs-forecast-35-day/v0.2.0.icechunk",
+        variaveis=(
+            "precipitation_surface",
+            "temperature_2m",
+            "relative_humidity_2m",
+            "wind_u_10m",
+            "wind_v_10m",
+            "wind_gust_surface",
+            "total_cloud_cover_atmosphere",
+            "downward_short_wave_radiation_flux_surface",
+            "pressure_reduced_to_mean_sea_level",
+        ),
+        data_inicio_alvo=DATA_INICIO_RECORTE_A,
+        data_fim_alvo=DATA_FIM_RECORTE_A,
+        observacao="NOAA GEFS 31 membros (0,25°, 00Z diário, até 168 h)",
+    ),
+    DefinicaoFonteDynamical(
+        fonte_id="noaa_gfs_setembro",
+        tipo="deterministico",
+        url_icechunk="https://dynamical-noaa-gfs.s3.us-west-2.amazonaws.com/noaa-gfs-forecast/v0.2.7.icechunk",
+        variaveis=(
+            "precipitation_surface",
+            "temperature_2m",
+            "relative_humidity_2m",
+            "wind_u_10m",
+            "wind_v_10m",
+            "total_cloud_cover_atmosphere",
+            "downward_short_wave_radiation_flux_surface",
+            "pressure_reduced_to_mean_sea_level",
+        ),
+        data_inicio_alvo=DATA_INICIO_RECORTE_A,
+        data_fim_alvo=date(2026, 9, 24),
+        observacao="Complemento de setembro (09-01..09-24) do NOAA GFS 0,25° (00/06/12/18Z)",
+    ),
+    DefinicaoFonteDynamical(
+        fonte_id="ecmwf_aifs_single_setembro",
+        tipo="deterministico",
+        url_icechunk="https://dynamical-ecmwf-aifs-single.s3.us-west-2.amazonaws.com/ecmwf-aifs-single-forecast/v0.1.0.icechunk",
+        variaveis=(
+            "precipitation_surface",
+            "temperature_2m",
+            "dew_point_temperature_2m",
+            "wind_u_10m",
+            "wind_v_10m",
+            "total_cloud_cover_atmosphere",
+            "downward_short_wave_radiation_flux_surface",
+            "pressure_reduced_to_mean_sea_level",
+        ),
+        data_inicio_alvo=DATA_INICIO_RECORTE_A,
+        data_fim_alvo=date(2026, 9, 24),
+        observacao="Complemento de setembro (09-01..09-24) do ECMWF AIFS Single 0,25°",
+    ),
+    DefinicaoFonteDynamical(
+        fonte_id="nasa_imerg_late",
+        tipo="observacao",
+        url_icechunk="https://dynamical-nasa-imerg.s3.us-west-2.amazonaws.com/nasa-imerg-analysis-late/v0.1.0.icechunk",
+        variaveis=("precipitation_surface", "precipitation_quality_index_surface"),
+        data_inicio_alvo=DATA_INICIO_RECORTE_A,
+        data_fim_alvo=DATA_FIM_RECORTE_A,
+        passo_padrao_segundos=1800,
+        observacao="NASA GPM IMERG Late (0,10°, 30 min, Brasil inteiro)",
+    ),
+    DefinicaoFonteDynamical(
+        fonte_id="ucsb_chirps_prelim",
+        tipo="observacao",
+        url_icechunk="https://dynamical-ucsb-chc-chirps.s3.us-west-2.amazonaws.com/ucsb-chc-chirps-analysis-preliminary/v0.1.0.icechunk",
+        variaveis=("precipitation_surface",),
+        data_inicio_alvo=DATA_INICIO_RECORTE_A,
+        data_fim_alvo=DATA_FIM_RECORTE_A,
+        passo_padrao_segundos=86400,
+        observacao="UCSB CHIRPS Preliminary (0,05°, diário satélite+pluviômetro, Brasil inteiro)",
+    ),
+)
+
+MAPA_FONTES_DYNAMICAL: dict[str, DefinicaoFonteDynamical] = {
+    f.fonte_id: f for f in FONTES_DYNAMICAL
+}
+
 
 def garantir_diretorios_base(raiz_dados: Path = DIR_DADOS) -> None:
     """Cria de forma idempotente toda a árvore local de armazenamento sob `raiz_dados`."""
@@ -376,8 +575,12 @@ def garantir_diretorios_base(raiz_dados: Path = DIR_DADOS) -> None:
         raiz_dados / "parquet" / "observacoes" / "inmet",
         raiz_dados / "parquet" / "observacoes" / "cemaden",
         raiz_dados / "parquet" / "observacoes" / "pardig_nrt",
+        raiz_dados / "parquet" / "observacoes" / "nasa_imerg_late",
+        raiz_dados / "parquet" / "observacoes" / "ucsb_chirps_prelim",
         raiz_dados / "parquet" / "previsoes" / "open_meteo",
+        raiz_dados / "parquet" / "previsoes" / "open_meteo_convectivo",
         raiz_dados / "parquet" / "previsoes" / "weathernext_3",
+        raiz_dados / "parquet" / "previsoes" / "dynamical",
         raiz_dados / "piloto",
         raiz_dados / "estado",
         raiz_dados / "relatorios",

@@ -9,8 +9,12 @@ import ast
 from pathlib import Path
 
 from aresta_pipelines.configuracao import (
+    FONTES_DYNAMICAL,
+    MAPA_FONTES_DYNAMICAL,
     MAPA_MODELOS_OPEN_METEO,
+    MAPA_MODELOS_OPEN_METEO_CONVECTIVO,
     MODELOS_OPEN_METEO,
+    MODELOS_OPEN_METEO_CONVECTIVO,
     garantir_diretorios_base,
 )
 
@@ -23,6 +27,10 @@ def test_catalogo_modelos_open_meteo_cobre_todos_os_15_globais_unicos():
     assert len(set(ids)) == 15
     assert set(MAPA_MODELOS_OPEN_METEO.keys()) == set(ids)
     assert {"ecmwf_ifs", "ncep_gfs013", "ncep_gfs025", "dwd_icon", "dwd_icon_global_native", "dwd_aicon_global_native"} <= set(ids)
+    assert len(MODELOS_OPEN_METEO_CONVECTIVO) == 8
+    assert set(MAPA_MODELOS_OPEN_METEO_CONVECTIVO.keys()) <= set(ids)
+    assert len(FONTES_DYNAMICAL) == 7
+    assert {"ecmwf_ifs_ens", "ecmwf_aifs_ens", "noaa_gefs", "nasa_imerg_late", "ucsb_chirps_prelim"} <= set(MAPA_FONTES_DYNAMICAL.keys())
 
 
 def test_garantir_diretorios_base_cria_arvore_idempotente(tmp_path: Path):

@@ -21,6 +21,9 @@ Este repositório segue integralmente o [AGENTS.md](AGENTS.md):
 | **INMET 2026** (`2026.zip`) | Estações automáticas operantes no Recorte A (horário) | \$0,00 | `coletores/inmet.py` |
 | **PARDIG-NRT** (Google DeepMind Zarr v3) | Recorte Brasil inteiro (`lat -34..+5,5`, `lon -74..-34,5`), 15 min esparso | \$0,00 | `coletores/pardig_nrt.py` |
 | **WeatherNext 3** (Google DeepMind GCS Zarr v3 `res_0p1`) | `168 h` (7 dias) nas rodadas `00/06/12/18Z` + `48 h` nas 20 rodadas horárias intermediárias | \$0,00 | `coletores/weathernext3_gcs.py` |
+| **Dynamical.org Ensembles & Det.** (Icechunk/Zarr v3) | `ecmwf_ifs_ens` (`51` m.), `ecmwf_aifs_ens` (`51` m. IA, `4×/dia`), `noaa_gefs` (`31` m.) nos 4 meses + complemento set (`09-01..24`) de `noaa_gfs` e `ecmwf_aifs_single` | \$0,00 | `coletores/dynamical_zarr.py` |
+| **NASA IMERG Late + UCSB CHIRPS** (Dynamical.org Icechunk) | Observações de chuva por satélite no Brasil inteiro (`0,10°` 30 min + `0,05°` diário) para cross-validação de pluviômetros | \$0,00 | `coletores/dynamical_zarr.py` |
+| **Open-Meteo Convectivo / Raios** | `cape`, `convective_inhibition`, `lifted_index`, `convective_cloud_base/top` e `weather_code` (WMO 95/96/99) nos 8 modelos globais que os publicam | \$0,00 | `coletores/open_meteo_s3.py` |
 | **CEMADEN histórico** | CSVs ou ZIPs baixados manualmente pelo portal oficial (com CAPTCHA) | \$0,00 | `coletores/cemaden_csv.py` |
 
 ## Estrutura do Projeto

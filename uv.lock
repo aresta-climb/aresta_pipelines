@@ -212,6 +212,7 @@ dependencies = [
     { name = "google-cloud-bigquery" },
     { name = "google-cloud-storage" },
     { name = "httpx" },
+    { name = "icechunk" },
     { name = "matplotlib" },
     { name = "numcodecs" },
     { name = "numpy" },
@@ -243,6 +244,7 @@ requires-dist = [
     { name = "google-cloud-bigquery", specifier = ">=3.29.0" },
     { name = "google-cloud-storage", specifier = ">=2.19.0" },
     { name = "httpx", specifier = ">=0.28.0" },
+    { name = "icechunk", specifier = ">=2.6.0" },
     { name = "matplotlib", specifier = ">=3.10.0" },
     { name = "numcodecs", specifier = ">=0.15.0" },
     { name = "numpy", specifier = ">=2.2.0" },
@@ -1201,6 +1203,38 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/9a/d5/b4d2c4d397b7c0222635cd069098f232fb5cba31f6749e77b339e263b52c/httpx-0.29.0.tar.gz", hash = "sha256:700928ee6c1f4213795e67c47eba8f8553639069fea89199f71d654e38edc593", size = 141642, upload-time = "2026-11-26T15:58:37.028Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/82/c6/dddba524648da23345e446e6413530474e19e44122dba752d34ae7c4ae57/httpx-0.29.0-py3-none-any.whl", hash = "sha256:6734dcf742ced6e8018e45d3f9f7728975b6b3e1085a24f3e2c056069d858bd1", size = 73532, upload-time = "2026-11-26T15:58:35.703Z" },
+]
+
+[[package]]
+name = "icechunk"
+version = "2.6.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "zarr" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/19/ef/cb82e6b20fa80e2570f64c2b1048a44c68b890a2cf255bfe60e238069c0e/icechunk-2.6.0.tar.gz", hash = "sha256:c8c72557cdd2107117a67bd8b073923a5688c2c0e0dc58a5c419360219cd723b", size = 3917237, upload-time = "2026-12-21T20:11:37.516Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/88/9e/a4cc33247d6916f76b147d3bb22bb7a2e9c361cd3eb17f1d1ffa067f6227/icechunk-2.6.0-cp312-abi3-macosx_10_12_x86_64.whl", hash = "sha256:9c24f3f4c2b95fb5ef5df694796aa0717f0dfc9edc4392f5a37ec87019bf22bb", size = 16076212, upload-time = "2026-12-21T20:11:13.371Z" },
+    { url = "https://files.pythonhosted.org/packages/ba/4f/d2532a8fe13728e8702c03eb3a1b7e319c58ab0dc0bfe4f55d494628cb99/icechunk-2.6.0-cp312-abi3-macosx_11_0_arm64.whl", hash = "sha256:d0ad724a574a79fd3828907cbf95262b6033484762ea3279b2e722da33bde695", size = 14800895, upload-time = "2026-12-21T20:11:05.535Z" },
+    { url = "https://files.pythonhosted.org/packages/ab/4c/b068b24ad6217c2e76dd411fb4baefd4960178ebbb37ab03c152801ea498/icechunk-2.6.0-cp312-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:1742654311439055dca99f6dd2d3c2214596a864cffd96444311c3cac7372f9d", size = 16688861, upload-time = "2026-12-21T20:10:57.669Z" },
+    { url = "https://files.pythonhosted.org/packages/72/67/c9602f1253d3aa2f8f97c3171a0a2ef19692019b5cb29b0a03482c68c117/icechunk-2.6.0-cp312-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:dd8a0559ee91bbcc3d1bdba5a6dc0e5aec16b9fb287eaf083db9722d75405448", size = 16368438, upload-time = "2026-12-21T20:10:48.894Z" },
+    { url = "https://files.pythonhosted.org/packages/90/06/e97ab93f78c568eb566e75f0e30ca44864689b67b61cb0bab6ba2ab4dbdd/icechunk-2.6.0-cp312-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:949b02ce6c74c42ed77d5f74a1698c34e276a9ed0abf13f5917bc744c135d99b", size = 16573000, upload-time = "2026-12-21T20:11:21.309Z" },
+    { url = "https://files.pythonhosted.org/packages/6a/3a/4a91e39ddb5a6543c6a5de1c3f78cfa8e4f329c0afeac0bce672fa61f70e/icechunk-2.6.0-cp312-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:1fe2d45b47d45308eb3906ee481839bda62c87429e524633ccfe7644c319da4f", size = 17132473, upload-time = "2026-12-21T20:11:29.687Z" },
+    { url = "https://files.pythonhosted.org/packages/db/fa/92c30cdaec57b36ae2ca6c93d9d83eeb6ee512f0ed5038013921cc3d2dbc/icechunk-2.6.0-cp312-abi3-win_amd64.whl", hash = "sha256:e0492f74a727d00643cc759c3f3be46f35a72c3f3a23614b4323cd672d13e648", size = 15823224, upload-time = "2026-12-21T20:11:39.451Z" },
+    { url = "https://files.pythonhosted.org/packages/a8/94/9fa228b9d17ea9b2c8a80c415fc1b82b032b9ff741b633e96ae5684549ae/icechunk-2.6.0-cp314-cp314t-macosx_10_12_x86_64.whl", hash = "sha256:039ebc6129dab00ae0e2a239cbe856709852a938313bc2951c8022c0844c5ab2", size = 16057802, upload-time = "2026-12-21T20:11:15.997Z" },
+    { url = "https://files.pythonhosted.org/packages/39/df/eccc590394dfcf6564713d48ab32c4e4a1b65582d999849bad4c011394ab/icechunk-2.6.0-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:16065d97a805ff1a1722eb61e1f1cf9406e75c8baaa04cbc974a74114d7f8352", size = 14785358, upload-time = "2026-12-21T20:11:08.272Z" },
+    { url = "https://files.pythonhosted.org/packages/26/e2/8d430276fe99cc80ab3d0b17e67107e619aae92f5197bf2c6590a6e1dbcc/icechunk-2.6.0-cp314-cp314t-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:aa6dc0547a17546e1b409dd315a0e934f23e400ab1e44130ecfc3cbcd24b83d3", size = 16668338, upload-time = "2026-12-21T20:11:00.244Z" },
+    { url = "https://files.pythonhosted.org/packages/6c/ff/067aeec8dd73bec19a36bcc58035f9e5b552624283a85e07138f1184fcbd/icechunk-2.6.0-cp314-cp314t-manylinux_2_28_aarch64.whl", hash = "sha256:2783702ba9784a82220e8594802028488b58638649c9414b683ea3b359cc760b", size = 16354163, upload-time = "2026-12-21T20:10:52.311Z" },
+    { url = "https://files.pythonhosted.org/packages/b7/e9/0cfc9985b88bdd4250751e55f1e54c6f4227b99160c2bb6a2a7ee0d2b126/icechunk-2.6.0-cp314-cp314t-musllinux_1_2_aarch64.whl", hash = "sha256:b8585a725076860bfc3c613c0f5ddacc301ff49fb60bf4f85b3b2806baca8e8a", size = 16552271, upload-time = "2026-12-21T20:11:24.417Z" },
+    { url = "https://files.pythonhosted.org/packages/ec/5c/03769f3b5a0b896d4ec4d143eb7cd83e845eca6145fb67d8f08824c6d51f/icechunk-2.6.0-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:ce7763c2c104a7fa9e4bc569b1e11c90328db52e0db3c067a1723c131bc7ecf9", size = 17112619, upload-time = "2026-12-21T20:11:32.713Z" },
+    { url = "https://files.pythonhosted.org/packages/0d/25/3201c8a5e4db418f56ae997d2b2ece4f9073080a2496c0b633e6941e0fb6/icechunk-2.6.0-cp314-cp314t-win_amd64.whl", hash = "sha256:b167c1fcd0a04a753a1be9fcd6c7f13ae89da08b532f4ffc918a79f930588e5d", size = 15804172, upload-time = "2026-12-21T20:11:41.822Z" },
+    { url = "https://files.pythonhosted.org/packages/88/7a/a5305f0107258cbc35237940eff2fd3867a785d341c632b7e6a732cbec5d/icechunk-2.6.0-cp315-abi3.abi3t-macosx_10_12_x86_64.whl", hash = "sha256:2c5d9f30f64fb954f5be6929987e96e56fd58334b388d1baffe9fe4efc14e90b", size = 16272911, upload-time = "2026-12-21T20:11:18.57Z" },
+    { url = "https://files.pythonhosted.org/packages/4f/12/55ee2d95cdc46fdd698fe0811665e596b79ca5eccf05d703228ab7c219fb/icechunk-2.6.0-cp315-abi3.abi3t-macosx_11_0_arm64.whl", hash = "sha256:8b7a7cd27841e122052c3385abf1b909f9ad340ce24b277eeabf27e252731c84", size = 14981383, upload-time = "2026-12-21T20:11:11.005Z" },
+    { url = "https://files.pythonhosted.org/packages/51/32/b4843726eb7b185d4f7c370346d8dcf58a17ea2eceb0dae57ed6ef6d0b65/icechunk-2.6.0-cp315-abi3.abi3t-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:9fe94a82c573aca44287e9b60c4ae60ad72fa023842f224dfd23270aa96aa25e", size = 16879040, upload-time = "2026-12-21T20:11:02.817Z" },
+    { url = "https://files.pythonhosted.org/packages/2b/c4/2f6fae7570f30461aa9767ef791db38c9ceee62add3a1f5e285858f0c45a/icechunk-2.6.0-cp315-abi3.abi3t-manylinux_2_28_aarch64.whl", hash = "sha256:88d6e759012f4ac9728019d8db6a452e59c036dfba742fcbec529a85fdd1c6b8", size = 16541948, upload-time = "2026-12-21T20:10:55.176Z" },
+    { url = "https://files.pythonhosted.org/packages/5e/98/f1e99c3f518e104e9bc10a13157776a9b2416be871bfca393af84d28d73a/icechunk-2.6.0-cp315-abi3.abi3t-musllinux_1_2_aarch64.whl", hash = "sha256:907ff2f9559838b31a2a7a9a1c0ee44d2ccf9b0d1c8c92e8f3ddf95d7f0c167b", size = 16739930, upload-time = "2026-12-21T20:11:27.019Z" },
+    { url = "https://files.pythonhosted.org/packages/ba/4b/476d5dc2203b369b79e053a5cfadde6279033c119b3d541f8d5d4a1a9702/icechunk-2.6.0-cp315-abi3.abi3t-musllinux_1_2_x86_64.whl", hash = "sha256:a507c6b75b3da7850df6e8502b5816b8af3e02de5dc83aa4c7408f410f7deb35", size = 17325722, upload-time = "2026-12-21T20:11:34.988Z" },
+    { url = "https://files.pythonhosted.org/packages/98/b9/5b713e616f86e52472a7e28e94d60a4d9a1c0b9e7c5b5769b1d9c12c8f71/icechunk-2.6.0-cp315-abi3.abi3t-win_amd64.whl", hash = "sha256:bfa381ccbef77d4feb957e2cfdd1e006cb1a4ca6083a9bda5ee40f06f33194f6", size = 16038354, upload-time = "2026-12-21T20:11:44.331Z" },
 ]
 
 [[package]]

@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 import pytest
+import zarr
 import zstandard as zstd
 
 from aresta_pipelines.coletores.weathernext3_gcs import (
@@ -58,9 +59,15 @@ def _preparar_ambiente_integracao(tmp_path: Path) -> tuple[ServidorHttpFake, Pat
     (raiz / "brutos" / "inmet" / "2026.zip").write_bytes(gerar_zip_inmet_bytes({"A001.CSV": csv_inmet}))
 
     # Células mínimas para Open-Meteo (ecmwf_ifs025) e WeatherNext 3
-    pl.DataFrame({"celula_id": ["y1_x2"], "idx_y": [1], "idx_x": [2]}).write_parquet(
-        dir_cel / "ecmwf_ifs025.parquet"
-    )
+    pl.DataFrame(
+        {
+            "celula_id": ["y1_x2"],
+            "idx_y": [1],
+            "idx_x": [2],
+            "lat_celula": [-20.0],
+            "lon_celula": [-44.0],
+        }
+    ).write_parquet(dir_cel / "ecmwf_ifs025.parquet")
     pl.DataFrame({"celula_id": ["g0.1:-20.000,-44.000"], "idx_y": [700], "idx_x": [3160]}).write_parquet(
         dir_cel / "weathernext_3.parquet"
     )
@@ -79,10 +86,9 @@ def _preparar_ambiente_integracao(tmp_path: Path) -> tuple[ServidorHttpFake, Pat
     }
     srv.registrar("/data_run/ecmwf_ifs025/2026/12/20/1200Z/meta.json", json.dumps(meta_om).encode())
     arr = np.full((3, 4, 2), 1.5, dtype=np.float32)
-    srv.registrar(
-        "/data_run/ecmwf_ifs025/2026/12/20/1200Z/precipitation.om",
-        gerar_arquivo_om_bytes(arr, chunks=[1, 4, 2]),
-    )
+    om_bytes = gerar_arquivo_om_bytes(arr, chunks=[1, 4, 2])
+    srv.registrar("/data_run/ecmwf_ifs025/2026/12/20/1200Z/precipitation.om", om_bytes)
+    srv.registrar("/data_run/ecmwf_ifs025/2026/12/20/1200Z/cape.om", om_bytes)
 
     # PARDIG-NRT quadro 00:00
     srv.registrar(
@@ -138,7 +144,29 @@ def test_executar_piloto_e_download_completo_ponta_a_ponta_com_fakes_reais(tmp_p
         assert res_pil["open_meteo"]["ecmwf_ifs025"]["status"] == "ok"
         assert (raiz / "piloto" / "resumo_piloto.json").exists()
 
-        # Download completo (testa também filtragem fora da janela do modelo em 2026-12-20 para dwd_icon)
+        # Stores Zarr v3 reais em disco para Dynamical.org (observação IMERG + ensemble IFS ENS)
+        t_20 = int(datetime(2026, 12, 20, 0, 0, tzinfo=UTC).timestamp())
+        grp_obs = zarr.open_group(tmp_path / "dyn_obs.zarr", mode="w")
+        a_t = grp_obs.create_array("time", data=np.array([t_20], dtype=np.int64), dimension_names=("time",))
+        a_t.attrs["units"] = "seconds since 1970-01-01"
+        grp_obs.create_array("latitude", data=np.array([-20.0], dtype=np.float64), dimension_names=("latitude",))
+        grp_obs.create_array("longitude", data=np.array([-44.0], dtype=np.float64), dimension_names=("longitude",))
+        grp_obs.create_array("precipitation_surface", data=np.full((1, 1, 1), 0.001, dtype=np.float32), dimension_names=("time", "latitude", "longitude"))
+
+        grp_ens = zarr.open_group(tmp_path / "dyn_ens.zarr", mode="w")
+        a_i = grp_ens.create_array("init_time", data=np.array([t_20], dtype=np.int64), dimension_names=("init_time",))
+        a_i.attrs["units"] = "seconds since 1970-01-01"
+        a_l = grp_ens.create_array("lead_time", data=np.array([0, 3 * 3600], dtype=np.int64), dimension_names=("lead_time",))
+        a_l.attrs["units"] = "seconds since 1970-01-01"
+        grp_ens.create_array("latitude", data=np.array([-20.0], dtype=np.float64), dimension_names=("latitude",))
+        grp_ens.create_array("longitude", data=np.array([-44.0], dtype=np.float64), dimension_names=("longitude",))
+        grp_ens.create_array(
+            "precipitation_surface",
+            data=np.full((1, 2, 2, 1, 1), 0.0005, dtype=np.float32),
+            dimension_names=("init_time", "lead_time", "ensemble_member", "latitude", "longitude"),
+        )
+
+        # Download completo (testa também open_meteo_convectivo, dynamical_obs e dynamical_previsoes)
         res_dl = asyncio.run(
             executar_download_completo(
                 modelos_open_meteo=("ecmwf_ifs025", "dwd_icon"),
@@ -154,10 +182,15 @@ def test_executar_piloto_e_download_completo_ponta_a_ponta_com_fakes_reais(tmp_p
                 url_wn3_spatial=f"{srv.url_base}/spatial",
                 provedor_token=lambda: "tok",
                 endereco_local="127.0.0.1",
+                fontes_dynamical=("nasa_imerg_late", "ecmwf_ifs_ens"),
+                abridor_zarr=lambda url: grp_obs if "imerg" in url else grp_ens,
             )
         )
 
     assert res_dl["open_meteo"] == {"ecmwf_ifs025": 1, "dwd_icon": 0}
+    assert res_dl["open_meteo_convectivo"] == {"ecmwf_ifs025": 1, "dwd_icon": 0}
+    assert res_dl["dynamical_obs"] == {"nasa_imerg_late": 1}
+    assert res_dl["dynamical_previsoes"] == {"ecmwf_ifs_ens": 1}
     assert res_dl["pardig"]["dias_baixados"] == 1
     assert res_dl["weathernext"]["dias_baixados"] == 1
     assert res_dl["cemaden"]["status"] == "aguardando_csvs_manuais"

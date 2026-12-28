@@ -13,6 +13,7 @@ Executa os downloads na ordem priorizada por risco de expiração:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import time
 from collections.abc import Callable
@@ -35,6 +36,7 @@ from aresta_pipelines.coletores.open_meteo_s3 import (
     listar_rodadas_dia_s3,
 )
 from aresta_pipelines.coletores.pardig_nrt import coletar_dia_pardig_nrt
+from aresta_pipelines.coletores.tunel_local_http import TunelConnectLocal
 from aresta_pipelines.coletores.weathernext3_gcs import (
     coletar_dia_weathernext3_gcs_async,
     obter_token_adc,
@@ -238,7 +240,7 @@ async def executar_download_completo(
     total_particoes: int = 1,
     endereco_local: str | None = None,
     fontes_dynamical: tuple[str, ...] | None = None,
-    abridor_zarr: Callable[[str], object] = abrir_grupo_icechunk_http,
+    abridor_zarr: Callable[..., object] = abrir_grupo_icechunk_http,
     url_goes19_s3: str = URL_GOES19_S3,
     horas_glm: tuple[int, ...] = tuple(range(24)),
     url_inpe_merge: str = URL_INPE_MERGE_HOURLY,
@@ -436,76 +438,88 @@ async def executar_download_completo(
                 cont_conv[mid] += 1
         relatorio["open_meteo_convectivo"] = cont_conv
 
-    # 7. Observações de satélite Dynamical.org (NASA IMERG Late + UCSB CHIRPS)
+    # 7 e 8. Observações e Ensembles/Determinísticos Dynamical.org (com túnel proxy_url opcional)
     dyn_alvo = fontes_dynamical or tuple(f.fonte_id for f in FONTES_DYNAMICAL)
-    if "dynamical_obs" in fontes:
-        specs_obs = [
-            MAPA_FONTES_DYNAMICAL[fid]
-            for fid in dyn_alvo
-            if fid in MAPA_FONTES_DYNAMICAL and MAPA_FONTES_DYNAMICAL[fid].tipo == "observacao"
-        ]
-        meses_unicos = sorted({(d.year, d.month) for d in iterar_dias(inicio, fim)})
-        tarefas_obs = [(spec, ano, mes) for spec in specs_obs for ano, mes in meses_unicos][
-            particao_indice::total_particoes
-        ]
-        grupos_obs: dict[str, object] = {}
-        cont_obs: dict[str, int] = {s.fonte_id: 0 for s in specs_obs}
-        for spec, ano, mes in tarefas_obs:
-            if spec.fonte_id not in grupos_obs:
-                grupos_obs[spec.fonte_id] = abridor_zarr(spec.url_icechunk)
-            t0 = time.perf_counter()
-            r = coletar_mes_observacao_dynamical(
-                fonte_id=spec.fonte_id,
-                ano=ano,
-                mes=mes,
-                data_inicio=max(inicio, spec.data_inicio_alvo),
-                data_fim=min(fim, spec.data_fim_alvo),
-                dir_saida=dir_obs / spec.fonte_id,
-                grupo=grupos_obs[spec.fonte_id],
-            )
-            if r["status"] == "ok":
-                cont_obs[spec.fonte_id] += 1
-                print(
-                    f"  [DYN-OBS {ano:04d}-{mes:02d}] {spec.fonte_id:24s} | {time.perf_counter()-t0:5.1f}s | "
-                    f"q={r.get('quadros')} | pos={r.get('linhas_positivas')} | "
-                    f"{r.get('tamanho_bytes', 0)/1e6:.2f} MB",
-                    flush=True,
-                )
-        relatorio["dynamical_obs"] = cont_obs
+    usar_dyn = "dynamical_obs" in fontes or "dynamical_previsoes" in fontes
+    cm_tunel = (
+        TunelConnectLocal(endereco_local)
+        if (usar_dyn and endereco_local)
+        else contextlib.nullcontext()
+    )
+    with cm_tunel as tunel_dyn:
+        proxy_dyn = tunel_dyn.url_proxy if tunel_dyn is not None else None
 
-    # 8. Ensembles e determinísticos Dynamical.org (IFS ENS 51, AIFS ENS 51, GEFS 31, GFS/AIFS set)
-    if "dynamical_previsoes" in fontes:
-        specs_prev = [
-            MAPA_FONTES_DYNAMICAL[fid]
-            for fid in dyn_alvo
-            if fid in MAPA_FONTES_DYNAMICAL and MAPA_FONTES_DYNAMICAL[fid].tipo != "observacao"
-        ]
-        tarefas_dp = [
-            (spec, dia)
-            for spec in specs_prev
-            for dia in iterar_dias(max(inicio, spec.data_inicio_alvo), min(fim, spec.data_fim_alvo))
-        ][particao_indice::total_particoes]
-        grupos_prev: dict[str, object] = {}
-        cont_dp: dict[str, int] = {s.fonte_id: 0 for s in specs_prev}
-        for spec, dia in tarefas_dp:
-            if spec.fonte_id not in grupos_prev:
-                grupos_prev[spec.fonte_id] = abridor_zarr(spec.url_icechunk)
-            t0 = time.perf_counter()
-            r = coletar_dia_previsao_dynamical(
-                fonte_id=spec.fonte_id,
-                dia=dia,
-                caminho_celulas=dir_malha / "ecmwf_ifs025.parquet",
-                dir_saida=dir_prev / "dynamical" / f"modelo={spec.fonte_id}",
-                grupo=grupos_prev[spec.fonte_id],
-            )
-            if r["status"] == "ok":
-                cont_dp[spec.fonte_id] += 1
-                print(
-                    f"  [DYN-PREV {dia}] {spec.fonte_id:26s} | {time.perf_counter()-t0:5.1f}s | "
-                    f"runs={r.get('rodadas')} | {r.get('tamanho_bytes', 0)/1e6:5.2f} MB",
-                    flush=True,
+        if "dynamical_obs" in fontes:
+            specs_obs = [
+                MAPA_FONTES_DYNAMICAL[fid]
+                for fid in dyn_alvo
+                if fid in MAPA_FONTES_DYNAMICAL and MAPA_FONTES_DYNAMICAL[fid].tipo == "observacao"
+            ]
+            meses_unicos = sorted({(d.year, d.month) for d in iterar_dias(inicio, fim)})
+            tarefas_obs = [(spec, ano, mes) for spec in specs_obs for ano, mes in meses_unicos][
+                particao_indice::total_particoes
+            ]
+            grupos_obs: dict[str, object] = {}
+            cont_obs: dict[str, int] = {s.fonte_id: 0 for s in specs_obs}
+            for spec, ano, mes in tarefas_obs:
+                if spec.fonte_id not in grupos_obs:
+                    grupos_obs[spec.fonte_id] = abridor_zarr(spec.url_icechunk, proxy_url=proxy_dyn)
+                t0 = time.perf_counter()
+                r = coletar_mes_observacao_dynamical(
+                    fonte_id=spec.fonte_id,
+                    ano=ano,
+                    mes=mes,
+                    data_inicio=max(inicio, spec.data_inicio_alvo),
+                    data_fim=min(fim, spec.data_fim_alvo),
+                    dir_saida=dir_obs / spec.fonte_id,
+                    grupo=grupos_obs[spec.fonte_id],
                 )
-        relatorio["dynamical_previsoes"] = cont_dp
+                if r["status"] == "ok":
+                    cont_obs[spec.fonte_id] += 1
+                    print(
+                        f"  [DYN-OBS {ano:04d}-{mes:02d}] {spec.fonte_id:24s} | {time.perf_counter()-t0:5.1f}s | "
+                        f"q={r.get('quadros')} | pos={r.get('linhas_positivas')} | "
+                        f"{r.get('tamanho_bytes', 0)/1e6:.2f} MB",
+                        flush=True,
+                    )
+            relatorio["dynamical_obs"] = cont_obs
+
+        if "dynamical_previsoes" in fontes:
+            specs_prev = [
+                MAPA_FONTES_DYNAMICAL[fid]
+                for fid in dyn_alvo
+                if fid in MAPA_FONTES_DYNAMICAL and MAPA_FONTES_DYNAMICAL[fid].tipo != "observacao"
+            ]
+            tarefas_dp = [
+                (spec, dia)
+                for spec in specs_prev
+                for dia in iterar_dias(
+                    max(inicio, spec.data_inicio_alvo), min(fim, spec.data_fim_alvo)
+                )
+            ][particao_indice::total_particoes]
+            grupos_prev: dict[str, object] = {}
+            cont_dp: dict[str, int] = {s.fonte_id: 0 for s in specs_prev}
+            for spec, dia in tarefas_dp:
+                if spec.fonte_id not in grupos_prev:
+                    grupos_prev[spec.fonte_id] = abridor_zarr(
+                        spec.url_icechunk, proxy_url=proxy_dyn
+                    )
+                t0 = time.perf_counter()
+                r = coletar_dia_previsao_dynamical(
+                    fonte_id=spec.fonte_id,
+                    dia=dia,
+                    caminho_celulas=dir_malha / "ecmwf_ifs025.parquet",
+                    dir_saida=dir_prev / "dynamical" / f"modelo={spec.fonte_id}",
+                    grupo=grupos_prev[spec.fonte_id],
+                )
+                if r["status"] == "ok":
+                    cont_dp[spec.fonte_id] += 1
+                    print(
+                        f"  [DYN-PREV {dia}] {spec.fonte_id:26s} | {time.perf_counter()-t0:5.1f}s | "
+                        f"runs={r.get('rodadas')} | {r.get('tamanho_bytes', 0)/1e6:5.2f} MB",
+                        flush=True,
+                    )
+            relatorio["dynamical_previsoes"] = cont_dp
 
     # 9. Raios reais observados pelo satélite NOAA GOES-19 GLM (Brasil inteiro)
     if "goes19_glm" in fontes:

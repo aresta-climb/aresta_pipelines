@@ -36,9 +36,13 @@ from aresta_pipelines.configuracao import (
 )
 
 
-def abrir_grupo_icechunk_http(url_icechunk: str) -> zarr.Group:  # pragma: no cover
-    """Abre um repositório Icechunk público somente leitura via HTTPS."""
-    repo = icechunk.Repository.open(icechunk.http_storage(url_icechunk))
+def abrir_grupo_icechunk_http(
+    url_icechunk: str,
+    proxy_url: str | None = None,
+) -> zarr.Group:  # pragma: no cover
+    """Abre um repositório Icechunk público somente leitura via HTTPS (com `proxy_url` opcional)."""
+    opts = {"proxy_url": proxy_url} if proxy_url else None
+    repo = icechunk.Repository.open(icechunk.http_storage(url_icechunk, opts=opts))
     sessao = repo.readonly_session("main")
     return zarr.open_group(sessao.store, mode="r")
 

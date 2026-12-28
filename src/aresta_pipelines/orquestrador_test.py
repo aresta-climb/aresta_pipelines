@@ -192,6 +192,12 @@ def test_executar_piloto_e_download_completo_ponta_a_ponta_com_fakes_reais(tmp_p
             dimension_names=("init_time", "lead_time", "ensemble_member", "latitude", "longitude"),
         )
 
+        proxies_vistos: list[str | None] = []
+
+        def _abridor_teste(url: str, proxy_url: str | None = None):
+            proxies_vistos.append(proxy_url)
+            return grp_obs if "imerg" in url else grp_ens
+
         # Download completo (testa também open_meteo_convectivo, dynamical_obs e dynamical_previsoes)
         res_dl = asyncio.run(
             executar_download_completo(
@@ -209,13 +215,16 @@ def test_executar_piloto_e_download_completo_ponta_a_ponta_com_fakes_reais(tmp_p
                 provedor_token=lambda: "tok",
                 endereco_local="127.0.0.1",
                 fontes_dynamical=("nasa_imerg_late", "ecmwf_ifs_ens"),
-                abridor_zarr=lambda url: grp_obs if "imerg" in url else grp_ens,
+                abridor_zarr=_abridor_teste,
                 url_goes19_s3=f"{srv.url_base}/glm",
                 horas_glm=(0,),
                 url_inpe_merge=f"{srv.url_base}/merge",
                 horas_inpe_merge=(0,),
             )
         )
+
+    assert len(proxies_vistos) == 2
+    assert all(p is not None and p.startswith("http://127.0.0.1:") for p in proxies_vistos)
 
     assert res_dl["open_meteo"] == {"ecmwf_ifs025": 1, "dwd_icon": 0}
     assert res_dl["open_meteo_convectivo"] == {"ecmwf_ifs025": 1, "dwd_icon": 0}

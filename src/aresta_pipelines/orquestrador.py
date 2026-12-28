@@ -16,7 +16,6 @@ import asyncio
 import json
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -215,15 +214,22 @@ async def executar_download_completo(
     url_wn3_stats: str = URL_WEATHERNEXT_STATS_BASE,
     url_wn3_spatial: str = URL_WEATHERNEXT_SPATIAL_META,
     provedor_token: Callable[[], str] = obter_token_adc,
-    workers_om: int = 10,
+    workers_om: int = 12,
     workers_pardig: int = 8,
     workers_wn3: int = 4,
+    particao_indice: int = 0,
+    total_particoes: int = 1,
 ) -> dict[str, object]:
     """Executa o download completo e retomável na ordem: Open-Meteo -> INMET/CEMADEN -> PARDIG -> WN3.
 
-    Usa pools multi-thread com um event loop `asyncio` dedicado por worker, eliminando barreiras
-    por dia e espalhando fluxos HTTP/1.1, TLS e compressão Zstd/Parquet por múltiplos núcleos e links.
+    Usa fila assíncrona deslizante (sem barreira por dia) no mesmo event loop — compatível com o
+    runtime Tokio interno do `OmFileReaderAsync` — e suporta particionamento determinístico
+    (`particao_indice`/`total_particoes`) para escalar em múltiplos processos independentes.
     """
+    if not (0 <= particao_indice < total_particoes):
+        raise ValueError(
+            f"Partição inválida: indice={particao_indice}, total={total_particoes}"
+        )
     garantir_diretorios_base(raiz_dados)
     dir_malha = raiz_dados / "parquet" / "malha" / "celulas_por_modelo"
     dir_obs = raiz_dados / "parquet" / "observacoes"
@@ -243,13 +249,14 @@ async def executar_download_completo(
                 <= dia
                 <= intervalo_efetivo_modelo(modelo_id, inicio, fim)[1]
             )
-        ]
+        ][particao_indice::total_particoes]
 
-        def _worker_om(par: tuple[date, str]) -> tuple[str, str]:
-            dia_alvo, modelo_id = par
-            t0 = time.perf_counter()
-            r = asyncio.run(
-                coletar_dia_open_meteo(
+        sem_om = asyncio.Semaphore(workers_om)
+
+        async def _worker_om(dia_alvo: date, modelo_id: str) -> tuple[str, str]:
+            async with sem_om:
+                t0 = time.perf_counter()
+                r = await coletar_dia_open_meteo(
                     modelo_id=modelo_id,
                     dia=dia_alvo,
                     caminho_celulas=dir_malha / f"{modelo_id}.parquet",
@@ -257,24 +264,24 @@ async def executar_download_completo(
                     concorrencia_ranges=48,
                     url_base_s3=url_base_s3,
                 )
-            )
-            if r["status"] == "ok":
-                print(
-                    f"  [OM {dia_alvo}] {modelo_id:30s} | {time.perf_counter()-t0:5.1f}s | "
-                    f"runs={r.get('rodadas')} | {r.get('tamanho_bytes', 0)/1e6:5.2f} MB",
-                    flush=True,
-                )
-            return modelo_id, str(r["status"])
+                if r["status"] == "ok":
+                    print(
+                        f"  [OM {dia_alvo}] {modelo_id:30s} | {time.perf_counter()-t0:5.1f}s | "
+                        f"runs={r.get('rodadas')} | {r.get('tamanho_bytes', 0)/1e6:5.2f} MB",
+                        flush=True,
+                    )
+                return modelo_id, str(r["status"])
 
         contagem_om: dict[str, int] = {m: 0 for m in modelos_alvo}
-        with ThreadPoolExecutor(max_workers=workers_om) as pool:
-            for modelo_id, st in pool.map(_worker_om, tarefas_om):
-                if st == "ok":
-                    contagem_om[modelo_id] += 1
+        for modelo_id, st in await asyncio.gather(
+            *(_worker_om(d, m) for d, m in tarefas_om)
+        ):
+            if st == "ok":
+                contagem_om[modelo_id] += 1
         relatorio["open_meteo"] = contagem_om
 
-    # 2. INMET horário
-    if "inmet" in fontes:
+    # 2. INMET horário (somente na partição 0 para evitar colisão de escrita entre processos)
+    if "inmet" in fontes and particao_indice == 0:
         relatorio["inmet"] = ingerir_inmet_recorte(
             data_inicio=inicio,
             data_fim=fim,
@@ -282,8 +289,8 @@ async def executar_download_completo(
             dir_saida=dir_obs / "inmet",
         )
 
-    # 3. CEMADEN manual (se o usuário já tiver colocado arquivos em cemaden_manual/)
-    if "cemaden" in fontes:
+    # 3. CEMADEN manual (somente na partição 0)
+    if "cemaden" in fontes and particao_indice == 0:
         relatorio["cemaden"] = ingerir_csvs_manuais_cemaden(
             dir_entrada=raiz_dados / "brutos" / "cemaden_manual",
             dir_saida=dir_obs / "cemaden",
@@ -291,42 +298,46 @@ async def executar_download_completo(
 
     # 4. PARDIG-NRT (Brasil inteiro) em paralelo por dia
     if "pardig" in fontes:
-        dias_pardig = iterar_dias(inicio, fim)
-        total_p = len(dias_pardig)
+        dias_pardig = list(enumerate(iterar_dias(inicio, fim), 1))[
+            particao_indice::total_particoes
+        ]
+        total_p = len(iterar_dias(inicio, fim))
+        sem_p = asyncio.Semaphore(workers_pardig)
 
-        def _worker_pardig(par: tuple[int, date]) -> str:
-            idx, dia_alvo = par
-            t0 = time.perf_counter()
-            r = asyncio.run(
-                coletar_dia_pardig_nrt(
+        async def _worker_pardig(idx: int, dia_alvo: date) -> str:
+            async with sem_p:
+                t0 = time.perf_counter()
+                r = await coletar_dia_pardig_nrt(
                     dia=dia_alvo,
                     dir_saida=dir_obs / "pardig_nrt",
                     url_base=url_pardig_base,
                     total_quadros=total_quadros_pardig,
                 )
-            )
-            if r["status"] == "ok":
-                print(
-                    f"  [PARDIG {idx:3d}/{total_p}] {dia_alvo} | {time.perf_counter()-t0:5.1f}s | "
-                    f"q={r.get('quadros_ok')}/{total_quadros_pardig} | {r.get('tamanho_bytes', 0)/1e6:.2f} MB",
-                    flush=True,
-                )
-            return str(r["status"])
+                if r["status"] == "ok":
+                    print(
+                        f"  [PARDIG {idx:3d}/{total_p}] {dia_alvo} | {time.perf_counter()-t0:5.1f}s | "
+                        f"q={r.get('quadros_ok')}/{total_quadros_pardig} | {r.get('tamanho_bytes', 0)/1e6:.2f} MB",
+                        flush=True,
+                    )
+                return str(r["status"])
 
-        with ThreadPoolExecutor(max_workers=workers_pardig) as pool:
-            baixados = sum(1 for st in pool.map(_worker_pardig, enumerate(dias_pardig, 1)) if st == "ok")
-        relatorio["pardig"] = {"dias_baixados": baixados}
+        resultados_p = await asyncio.gather(
+            *(_worker_pardig(idx, dia_alvo) for idx, dia_alvo in dias_pardig)
+        )
+        relatorio["pardig"] = {"dias_baixados": sum(1 for st in resultados_p if st == "ok")}
 
     # 5. WeatherNext 3 GCS Zarr v3 (168 h principais + 48 h horárias) em paralelo por dia e rodada
     if "weathernext" in fontes:
-        dias_wn = iterar_dias(inicio, fim)
-        total_wn = len(dias_wn)
+        dias_wn = list(enumerate(iterar_dias(inicio, fim), 1))[
+            particao_indice::total_particoes
+        ]
+        total_wn = len(iterar_dias(inicio, fim))
+        sem_wn = asyncio.Semaphore(workers_wn3)
 
-        def _worker_wn3(par: tuple[int, date]) -> str:
-            idx, dia_alvo = par
-            t0 = time.perf_counter()
-            r = asyncio.run(
-                coletar_dia_weathernext3_gcs_async(
+        async def _worker_wn3(idx: int, dia_alvo: date) -> str:
+            async with sem_wn:
+                t0 = time.perf_counter()
+                r = await coletar_dia_weathernext3_gcs_async(
                     dia=dia_alvo,
                     horas_utc=horas_wn3,
                     variaveis=variaveis_wn3,
@@ -336,17 +347,19 @@ async def executar_download_completo(
                     url_spatial_meta=url_wn3_spatial,
                     provedor_token=provedor_token,
                 )
-            )
-            if r["status"] == "ok":
-                print(
-                    f"  [WN3    {idx:3d}/{total_wn}] {dia_alvo} | {time.perf_counter()-t0:5.1f}s | "
-                    f"runs={r.get('rodadas')} | {r.get('tamanho_bytes', 0)/1e6:.2f} MB",
-                    flush=True,
-                )
-            return str(r["status"])
+                if r["status"] == "ok":
+                    print(
+                        f"  [WN3    {idx:3d}/{total_wn}] {dia_alvo} | {time.perf_counter()-t0:5.1f}s | "
+                        f"runs={r.get('rodadas')} | {r.get('tamanho_bytes', 0)/1e6:.2f} MB",
+                        flush=True,
+                    )
+                return str(r["status"])
 
-        with ThreadPoolExecutor(max_workers=workers_wn3) as pool:
-            baixados_wn = sum(1 for st in pool.map(_worker_wn3, enumerate(dias_wn, 1)) if st == "ok")
-        relatorio["weathernext"] = {"dias_baixados": baixados_wn}
+        resultados_wn = await asyncio.gather(
+            *(_worker_wn3(idx, dia_alvo) for idx, dia_alvo in dias_wn)
+        )
+        relatorio["weathernext"] = {
+            "dias_baixados": sum(1 for st in resultados_wn if st == "ok")
+        }
 
     return relatorio

@@ -12,6 +12,7 @@ from pathlib import Path
 
 import numpy as np
 import polars as pl
+import pytest
 import zstandard as zstd
 
 from aresta_pipelines.coletores.weathernext3_gcs import (
@@ -159,3 +160,6 @@ def test_executar_piloto_e_download_completo_ponta_a_ponta_com_fakes_reais(tmp_p
     assert res_dl["pardig"]["dias_baixados"] == 1
     assert res_dl["weathernext"]["dias_baixados"] == 1
     assert res_dl["cemaden"]["status"] == "aguardando_csvs_manuais"
+
+    with pytest.raises(ValueError, match="Partição inválida"):
+        asyncio.run(executar_download_completo(particao_indice=2, total_particoes=2))

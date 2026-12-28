@@ -8,6 +8,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import subprocess
+import sys
 from datetime import date
 
 from aresta_pipelines.configuracao import (
@@ -33,10 +35,58 @@ def main() -> None:
     )
     parser.add_argument("--inicio", default=DATA_INICIO_RECORTE_A.isoformat())
     parser.add_argument("--fim", default=DATA_FIM_RECORTE_A.isoformat())
-    parser.add_argument("--workers-om", type=int, default=10)
-    parser.add_argument("--workers-pardig", type=int, default=8)
-    parser.add_argument("--workers-wn3", type=int, default=4)
+    parser.add_argument("--workers-om", type=int, default=4)
+    parser.add_argument("--workers-pardig", type=int, default=4)
+    parser.add_argument("--workers-wn3", type=int, default=2)
+    parser.add_argument(
+        "--processos",
+        type=int,
+        default=4,
+        help="Número de processos independentes em paralelo (cada um com seu event loop/Tokio).",
+    )
+    parser.add_argument(
+        "--particao",
+        default=None,
+        help="Uso interno ou manual: partição i/N (ex.: 0/4). Implica execução em processo único.",
+    )
     args = parser.parse_args()
+
+    if args.particao is None and args.processos > 1:
+        filhos = [
+            subprocess.Popen(
+                [
+                    sys.executable,
+                    "-u",
+                    __file__,
+                    "--fontes",
+                    *args.fontes,
+                    "--modelos",
+                    *args.modelos,
+                    "--inicio",
+                    args.inicio,
+                    "--fim",
+                    args.fim,
+                    "--workers-om",
+                    str(args.workers_om),
+                    "--workers-pardig",
+                    str(args.workers_pardig),
+                    "--workers-wn3",
+                    str(args.workers_wn3),
+                    "--processos",
+                    "1",
+                    "--particao",
+                    f"{i}/{args.processos}",
+                ]
+            )
+            for i in range(args.processos)
+        ]
+        codigos = [p.wait() for p in filhos]
+        if any(c != 0 for c in codigos):
+            raise SystemExit(f"Falha em partição paralela: códigos de saída = {codigos}")
+        return
+
+    particao_str = args.particao or "0/1"
+    idx_part, total_part = (int(p) for p in particao_str.split("/", 1))
 
     res = asyncio.run(
         executar_download_completo(
@@ -47,9 +97,11 @@ def main() -> None:
             workers_om=args.workers_om,
             workers_pardig=args.workers_pardig,
             workers_wn3=args.workers_wn3,
+            particao_indice=idx_part,
+            total_particoes=total_part,
         )
     )
-    print(json.dumps(res, indent=2, ensure_ascii=False, default=str))
+    print(f"[PARTICAO {idx_part}/{total_part}] " + json.dumps(res, ensure_ascii=False, default=str), flush=True)
 
 
 if __name__ == "__main__":

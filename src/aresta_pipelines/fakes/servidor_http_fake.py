@@ -206,6 +206,68 @@ def gerar_chunk_pardig_zstd(celulas_taxa_mh: dict[tuple[int, int], float]) -> by
     return zstd.ZstdCompressor(level=1).compress(grade.tobytes())
 
 
+def gerar_grib2_inpe_merge_bytes(
+    valores_2d: np.ndarray,
+    lat_ini: float = -20.05,
+    lon_ini_360: float = 315.95,
+    passo: float = 0.1,
+    ano: int = 2026,
+    mes: int = 12,
+    dia: int = 20,
+    hora: int = 18,
+    param_cat: int = 15,
+    param_num: int = 5,
+    disciplina: int = 0,
+) -> bytes:
+    """Gera mensagem GRIB2 WMO (Template 3.0 + 4.0 + 5.0 16 bits) fiel ao CPTEC/INPE MERGE."""
+    arr = np.asarray(valores_2d, dtype=np.float64)
+    ny, nx = arr.shape
+    npts = ny * nx
+    lat_fim = lat_ini + (ny - 1) * passo
+    lon_fim = lon_ini_360 + (nx - 1) * passo
+
+    def _s32_grib(v: int) -> bytes:
+        return struct.pack(">I", (1 << 31) | abs(v)) if v < 0 else struct.pack(">I", v)
+
+    sec1_body = struct.pack(
+        ">HHBBBHBBBBBBB", 46, 0, 2, 0, 1, ano, mes, dia, hora, 0, 0, 0, 0
+    )
+    sec1 = struct.pack(">IB", 5 + len(sec1_body), 1) + sec1_body
+
+    sec3_body = (
+        struct.pack(">BIBBH", 0, npts, 0, 0, 0)
+        + struct.pack(">B", 6)
+        + b"\x00" * 15
+        + struct.pack(">IIII", nx, ny, 0, 0)
+        + _s32_grib(round(lat_ini * 1e6))
+        + _s32_grib(round(lon_ini_360 * 1e6))
+        + struct.pack(">B", 0x30)
+        + _s32_grib(round(lat_fim * 1e6))
+        + _s32_grib(round(lon_fim * 1e6))
+        + struct.pack(">IIB", round(passo * 1e6), round(passo * 1e6), 0x40)
+    )
+    sec3 = struct.pack(">IB", 5 + len(sec3_body), 3) + sec3_body
+
+    tmpl40 = struct.pack(
+        ">BBBBBHBBIBIBIBI",
+        param_cat, param_num, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 255, 0, 0,
+    )
+    sec4 = struct.pack(">IBHH", 9 + len(tmpl40), 4, 0, 0) + tmpl40
+
+    ref_val = float(np.min(arr))
+    escala_dec = 2
+    quant = np.rint((arr - ref_val) * (10**escala_dec)).astype(">u2")
+    sec5_body = struct.pack(">IHfHHBB", npts, 0, ref_val, 0, escala_dec, 16, 0)
+    sec5 = struct.pack(">IB", 5 + len(sec5_body), 5) + sec5_body
+
+    sec6 = struct.pack(">IBB", 6, 6, 255)
+    dados_bin = quant.tobytes()
+    sec7 = struct.pack(">IB", 5 + len(dados_bin), 7) + dados_bin
+    corpo = sec1 + sec3 + sec4 + sec5 + sec6 + sec7 + b"7777"
+    sec0 = struct.pack(">4sHBBQ", b"GRIB", 0, disciplina, 2, 16 + len(corpo))
+    return sec0 + corpo
+
+
 def gerar_shard_weathernext_zarr(
     chunks_por_indice: dict[int, np.ndarray],
 ) -> bytes:

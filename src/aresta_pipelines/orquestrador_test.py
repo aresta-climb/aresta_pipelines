@@ -29,6 +29,7 @@ from aresta_pipelines.fakes.servidor_http_fake import (
     ServidorHttpFake,
     gerar_arquivo_om_bytes,
     gerar_chunk_pardig_zstd,
+    gerar_grib2_inpe_merge_bytes,
     gerar_netcdf_glm_bytes,
     gerar_shard_weathernext_zarr,
     gerar_xml_list_bucket_s3,
@@ -109,6 +110,17 @@ def _preparar_ambiente_integracao(tmp_path: Path) -> tuple[ServidorHttpFake, Pat
         - int(datetime(2000, 1, 1, 12, 0, tzinfo=UTC).timestamp())
     )
     srv.registrar(f"/glm/{chave_glm}", gerar_netcdf_glm_bytes(prod_s, [(-19.9, -43.9, 6000, 50, 10, 0)]))
+
+    # CPTEC/INPE MERGE em 2026-12-20 hora 00
+    srv.registrar(
+        "/merge/2026/12/20/MERGE_CPTEC_2026122000.grib2",
+        gerar_grib2_inpe_merge_bytes(
+            np.array([[0.0, 3.5]], dtype=np.float64),
+            lat_ini=-19.95,
+            lon_ini_360=316.05,
+            hora=0,
+        ),
+    )
 
     # WeatherNext 3 GCS
     idx_00 = indice_init_para_utc(datetime(2026, 12, 20, 0, 0, tzinfo=UTC))
@@ -200,6 +212,8 @@ def test_executar_piloto_e_download_completo_ponta_a_ponta_com_fakes_reais(tmp_p
                 abridor_zarr=lambda url: grp_obs if "imerg" in url else grp_ens,
                 url_goes19_s3=f"{srv.url_base}/glm",
                 horas_glm=(0,),
+                url_inpe_merge=f"{srv.url_base}/merge",
+                horas_inpe_merge=(0,),
             )
         )
 
@@ -208,6 +222,7 @@ def test_executar_piloto_e_download_completo_ponta_a_ponta_com_fakes_reais(tmp_p
     assert res_dl["dynamical_obs"] == {"nasa_imerg_late": 1}
     assert res_dl["dynamical_previsoes"] == {"ecmwf_ifs_ens": 1}
     assert res_dl["goes19_glm"]["dias_baixados"] == 1
+    assert res_dl["inpe_merge"]["dias_baixados"] == 1
     assert res_dl["pardig"]["dias_baixados"] == 1
     assert res_dl["weathernext"]["dias_baixados"] == 1
     assert res_dl["cemaden"]["status"] == "aguardando_csvs_manuais"

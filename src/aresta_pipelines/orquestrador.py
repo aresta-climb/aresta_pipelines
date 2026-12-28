@@ -29,6 +29,7 @@ from aresta_pipelines.coletores.dynamical_zarr import (
 )
 from aresta_pipelines.coletores.goes19_glm import coletar_dia_goes19_glm
 from aresta_pipelines.coletores.inmet import ingerir_inmet_recorte
+from aresta_pipelines.coletores.inpe_merge import coletar_dia_inpe_merge
 from aresta_pipelines.coletores.open_meteo_s3 import (
     coletar_dia_open_meteo,
     listar_rodadas_dia_s3,
@@ -51,6 +52,7 @@ from aresta_pipelines.configuracao import (
     MAPA_MODELOS_OPEN_METEO_CONVECTIVO,
     MODELOS_OPEN_METEO,
     URL_GOES19_S3,
+    URL_INPE_MERGE_HOURLY,
     URL_OPENMETEO_S3,
     URL_PARDIG_NRT_BASE,
     URL_WEATHERNEXT_SPATIAL_META,
@@ -69,6 +71,7 @@ ORDEM_FONTES_PADRAO: tuple[str, ...] = (
     "dynamical_obs",
     "dynamical_previsoes",
     "goes19_glm",
+    "inpe_merge",
 )
 
 # Modelos mais pesados iniciam primeiro em cada dia para evitar cauda ociosa no pool
@@ -238,6 +241,8 @@ async def executar_download_completo(
     abridor_zarr: Callable[[str], object] = abrir_grupo_icechunk_http,
     url_goes19_s3: str = URL_GOES19_S3,
     horas_glm: tuple[int, ...] = tuple(range(24)),
+    url_inpe_merge: str = URL_INPE_MERGE_HOURLY,
+    horas_inpe_merge: tuple[int, ...] = tuple(range(24)),
 ) -> dict[str, object]:
     """Executa o download completo e retomável na ordem: Open-Meteo -> INMET/CEMADEN -> PARDIG -> WN3.
 
@@ -532,5 +537,37 @@ async def executar_download_completo(
             *(_worker_glm(idx, dia_alvo) for idx, dia_alvo in dias_glm)
         )
         relatorio["goes19_glm"] = {"dias_baixados": sum(1 for st in resultados_g if st == "ok")}
+
+    # 10. Chuva horária CPTEC/INPE MERGE (0,10°, satélite GPM + pluviômetros, Brasil inteiro)
+    if "inpe_merge" in fontes:
+        dias_mg = list(enumerate(iterar_dias(inicio, fim), 1))[
+            particao_indice::total_particoes
+        ]
+        total_mg = len(iterar_dias(inicio, fim))
+        sem_mg = asyncio.Semaphore(workers_pardig)
+
+        async def _worker_merge(idx: int, dia_alvo: date) -> str:
+            async with sem_mg:
+                t0 = time.perf_counter()
+                r = await coletar_dia_inpe_merge(
+                    dia=dia_alvo,
+                    horas_utc=horas_inpe_merge,
+                    dir_saida=dir_obs / "inpe_merge",
+                    url_base=url_inpe_merge,
+                    endereco_local=endereco_local,
+                )
+                if r["status"] == "ok":
+                    print(
+                        f"  [MERGE {idx:3d}/{total_mg}] {dia_alvo} | {time.perf_counter()-t0:5.1f}s | "
+                        f"h={r.get('horas_ok')}/24 | pos={r.get('linhas_positivas')} | "
+                        f"{r.get('tamanho_bytes', 0)/1e6:.2f} MB",
+                        flush=True,
+                    )
+                return str(r["status"])
+
+        resultados_mg = await asyncio.gather(
+            *(_worker_merge(idx, dia_alvo) for idx, dia_alvo in dias_mg)
+        )
+        relatorio["inpe_merge"] = {"dias_baixados": sum(1 for st in resultados_mg if st == "ok")}
 
     return relatorio

@@ -253,6 +253,7 @@ async def coletar_dia_open_meteo(
     url_base_s3: str = URL_OPENMETEO_S3,
     especificacao_override: DefinicaoModeloOpenMeteo | None = None,
     atraso_retry_s: float = 0.4,
+    endereco_local: str | None = None,
 ) -> dict[str, object]:
     """Baixa todas as rodadas de `dia` de um modelo em `s3://openmeteo/data_run/` para Parquet."""
     spec = especificacao_override or MAPA_MODELOS_OPEN_METEO[modelo_id]
@@ -292,7 +293,7 @@ async def coletar_dia_open_meteo(
     async with httpx.AsyncClient(
         timeout=45.0,
         limits=limites,
-        transport=httpx.AsyncHTTPTransport(retries=3),
+        transport=httpx.AsyncHTTPTransport(retries=3, local_address=endereco_local),
     ) as cliente:
         rodadas = await listar_rodadas_dia_s3(
             cliente, modelo_id, dia, url_base_s3=url_base_s3, atraso_retry_s=atraso_retry_s

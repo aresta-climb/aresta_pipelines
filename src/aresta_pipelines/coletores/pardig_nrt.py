@@ -80,6 +80,7 @@ async def coletar_dia_pardig_nrt(
     url_base: str = URL_PARDIG_NRT_BASE,
     total_quadros: int = 96,
     atraso_retry_s: float = 0.5,
+    endereco_local: str | None = None,
 ) -> dict[str, object]:
     """Baixa os quadros de 15 min de `dia` (Brasil inteiro) e grava em Parquet (`zstd`)."""
     base = dir_saida or (DIR_PARQUET_OBSERVACOES / "pardig_nrt")
@@ -102,7 +103,7 @@ async def coletar_dia_pardig_nrt(
     async with httpx.AsyncClient(
         timeout=30.0,
         limits=limites,
-        transport=httpx.AsyncHTTPTransport(retries=3),
+        transport=httpx.AsyncHTTPTransport(retries=3, local_address=endereco_local),
     ) as cliente:
         resultados = await asyncio.gather(
             *(

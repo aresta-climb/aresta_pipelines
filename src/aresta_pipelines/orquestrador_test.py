@@ -153,6 +153,7 @@ def test_executar_piloto_e_download_completo_ponta_a_ponta_com_fakes_reais(tmp_p
                 url_wn3_stats=f"{srv.url_base}/wn3",
                 url_wn3_spatial=f"{srv.url_base}/spatial",
                 provedor_token=lambda: "tok",
+                endereco_local="127.0.0.1",
             )
         )
 

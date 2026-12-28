@@ -49,37 +49,44 @@ def main() -> None:
         default=None,
         help="Uso interno ou manual: partição i/N (ex.: 0/4). Implica execução em processo único.",
     )
+    parser.add_argument(
+        "--enderecos-locais",
+        nargs="+",
+        default=None,
+        help="IPs locais opcionais para bind dos sockets por processo (ex.: IP Wi-Fi 6 e/ou Ethernet).",
+    )
     args = parser.parse_args()
 
     if args.particao is None and args.processos > 1:
-        filhos = [
-            subprocess.Popen(
-                [
-                    sys.executable,
-                    "-u",
-                    __file__,
-                    "--fontes",
-                    *args.fontes,
-                    "--modelos",
-                    *args.modelos,
-                    "--inicio",
-                    args.inicio,
-                    "--fim",
-                    args.fim,
-                    "--workers-om",
-                    str(args.workers_om),
-                    "--workers-pardig",
-                    str(args.workers_pardig),
-                    "--workers-wn3",
-                    str(args.workers_wn3),
-                    "--processos",
-                    "1",
-                    "--particao",
-                    f"{i}/{args.processos}",
-                ]
-            )
-            for i in range(args.processos)
-        ]
+        filhos = []
+        for i in range(args.processos):
+            cmd = [
+                sys.executable,
+                "-u",
+                __file__,
+                "--fontes",
+                *args.fontes,
+                "--modelos",
+                *args.modelos,
+                "--inicio",
+                args.inicio,
+                "--fim",
+                args.fim,
+                "--workers-om",
+                str(args.workers_om),
+                "--workers-pardig",
+                str(args.workers_pardig),
+                "--workers-wn3",
+                str(args.workers_wn3),
+                "--processos",
+                "1",
+                "--particao",
+                f"{i}/{args.processos}",
+            ]
+            if args.enderecos_locais:
+                ip_filho = args.enderecos_locais[i % len(args.enderecos_locais)]
+                cmd.extend(["--enderecos-locais", ip_filho])
+            filhos.append(subprocess.Popen(cmd))
         codigos = [p.wait() for p in filhos]
         if any(c != 0 for c in codigos):
             raise SystemExit(f"Falha em partição paralela: códigos de saída = {codigos}")
@@ -87,6 +94,7 @@ def main() -> None:
 
     particao_str = args.particao or "0/1"
     idx_part, total_part = (int(p) for p in particao_str.split("/", 1))
+    endereco_local = args.enderecos_locais[0] if args.enderecos_locais else None
 
     res = asyncio.run(
         executar_download_completo(
@@ -99,6 +107,7 @@ def main() -> None:
             workers_wn3=args.workers_wn3,
             particao_indice=idx_part,
             total_particoes=total_part,
+            endereco_local=endereco_local,
         )
     )
     print(f"[PARTICAO {idx_part}/{total_part}] " + json.dumps(res, ensure_ascii=False, default=str), flush=True)

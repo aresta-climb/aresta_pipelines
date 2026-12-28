@@ -219,6 +219,7 @@ async def executar_download_completo(
     workers_wn3: int = 4,
     particao_indice: int = 0,
     total_particoes: int = 1,
+    endereco_local: str | None = None,
 ) -> dict[str, object]:
     """Executa o download completo e retomável na ordem: Open-Meteo -> INMET/CEMADEN -> PARDIG -> WN3.
 
@@ -263,6 +264,7 @@ async def executar_download_completo(
                     dir_saida=dir_prev / "open_meteo" / f"modelo={modelo_id}",
                     concorrencia_ranges=48,
                     url_base_s3=url_base_s3,
+                    endereco_local=endereco_local,
                 )
                 if r["status"] == "ok":
                     print(
@@ -312,6 +314,7 @@ async def executar_download_completo(
                     dir_saida=dir_obs / "pardig_nrt",
                     url_base=url_pardig_base,
                     total_quadros=total_quadros_pardig,
+                    endereco_local=endereco_local,
                 )
                 if r["status"] == "ok":
                     print(
@@ -346,6 +349,7 @@ async def executar_download_completo(
                     url_stats_base=url_wn3_stats,
                     url_spatial_meta=url_wn3_spatial,
                     provedor_token=provedor_token,
+                    endereco_local=endereco_local,
                 )
                 if r["status"] == "ok":
                     print(

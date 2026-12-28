@@ -301,6 +301,7 @@ async def coletar_dia_weathernext3_gcs_async(
     url_spatial_meta: str = URL_WEATHERNEXT_SPATIAL_META,
     provedor_token: Callable[[], str] = obter_token_adc,
     atraso_retry_s: float = 0.5,
+    endereco_local: str | None = None,
 ) -> dict[str, object]:
     """Baixa rodadas de `dia` do WeatherNext 3 (`res_0p1`) via GCS Zarr v3 direto (`$0,00`).
 
@@ -363,7 +364,7 @@ async def coletar_dia_weathernext3_gcs_async(
     async with httpx.AsyncClient(
         timeout=45.0,
         limits=limites,
-        transport=httpx.AsyncHTTPTransport(retries=3),
+        transport=httpx.AsyncHTTPTransport(retries=3, local_address=endereco_local),
     ) as cliente:
         proc_arr, ml_arr = await _carregar_vetores_controle(
             cliente, semaforo, headers_auth, url_stats_base, atraso_retry_s

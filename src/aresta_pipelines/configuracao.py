@@ -43,6 +43,7 @@ URL_INMET_2026_ZIP = "https://portal.inmet.gov.br/uploads/dadoshistoricos/2026.z
 URL_CEMADEN_CADASTRO_JSONP = "https://resources.cemaden.gov.br/dados/311_24.json"
 URL_OPENMETEO_S3 = "https://openmeteo.s3.amazonaws.com"
 URL_PARDIG_NRT_BASE = "https://storage.googleapis.com/pardig_1/NRT/zarr/2026_to_present"
+URL_GOES19_S3 = "https://noaa-goes19.s3.amazonaws.com"
 
 # WeatherNext 3 (BigQuery + GCS Zarr v3 sem Requester Pays)
 PROJETO_GCP_WEATHERNEXT = "app-escalada-croquis"
@@ -575,6 +576,7 @@ def garantir_diretorios_base(raiz_dados: Path = DIR_DADOS) -> None:
         raiz_dados / "parquet" / "observacoes" / "inmet",
         raiz_dados / "parquet" / "observacoes" / "cemaden",
         raiz_dados / "parquet" / "observacoes" / "pardig_nrt",
+        raiz_dados / "parquet" / "observacoes" / "goes19_glm",
         raiz_dados / "parquet" / "observacoes" / "nasa_imerg_late",
         raiz_dados / "parquet" / "observacoes" / "ucsb_chirps_prelim",
         raiz_dados / "parquet" / "previsoes" / "open_meteo",

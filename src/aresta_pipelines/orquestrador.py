@@ -27,6 +27,7 @@ from aresta_pipelines.coletores.dynamical_zarr import (
     coletar_dia_previsao_dynamical,
     coletar_mes_observacao_dynamical,
 )
+from aresta_pipelines.coletores.goes19_glm import coletar_dia_goes19_glm
 from aresta_pipelines.coletores.inmet import ingerir_inmet_recorte
 from aresta_pipelines.coletores.open_meteo_s3 import (
     coletar_dia_open_meteo,
@@ -49,6 +50,7 @@ from aresta_pipelines.configuracao import (
     MAPA_MODELOS_OPEN_METEO,
     MAPA_MODELOS_OPEN_METEO_CONVECTIVO,
     MODELOS_OPEN_METEO,
+    URL_GOES19_S3,
     URL_OPENMETEO_S3,
     URL_PARDIG_NRT_BASE,
     URL_WEATHERNEXT_SPATIAL_META,
@@ -66,6 +68,7 @@ ORDEM_FONTES_PADRAO: tuple[str, ...] = (
     "open_meteo_convectivo",
     "dynamical_obs",
     "dynamical_previsoes",
+    "goes19_glm",
 )
 
 # Modelos mais pesados iniciam primeiro em cada dia para evitar cauda ociosa no pool
@@ -233,6 +236,8 @@ async def executar_download_completo(
     endereco_local: str | None = None,
     fontes_dynamical: tuple[str, ...] | None = None,
     abridor_zarr: Callable[[str], object] = abrir_grupo_icechunk_http,
+    url_goes19_s3: str = URL_GOES19_S3,
+    horas_glm: tuple[int, ...] = tuple(range(24)),
 ) -> dict[str, object]:
     """Executa o download completo e retomável na ordem: Open-Meteo -> INMET/CEMADEN -> PARDIG -> WN3.
 
@@ -496,5 +501,36 @@ async def executar_download_completo(
                     flush=True,
                 )
         relatorio["dynamical_previsoes"] = cont_dp
+
+    # 9. Raios reais observados pelo satélite NOAA GOES-19 GLM (Brasil inteiro)
+    if "goes19_glm" in fontes:
+        dias_glm = list(enumerate(iterar_dias(inicio, fim), 1))[
+            particao_indice::total_particoes
+        ]
+        total_g = len(iterar_dias(inicio, fim))
+        sem_g = asyncio.Semaphore(workers_wn3)
+
+        async def _worker_glm(idx: int, dia_alvo: date) -> str:
+            async with sem_g:
+                t0 = time.perf_counter()
+                r = await coletar_dia_goes19_glm(
+                    dia=dia_alvo,
+                    horas_utc=horas_glm,
+                    dir_saida=dir_obs / "goes19_glm",
+                    url_base_s3=url_goes19_s3,
+                    endereco_local=endereco_local,
+                )
+                if r["status"] == "ok":
+                    print(
+                        f"  [GLM {idx:3d}/{total_g}] {dia_alvo} | {time.perf_counter()-t0:5.1f}s | "
+                        f"flashes={r.get('total_flashes')} | {r.get('tamanho_bytes', 0)/1e6:.2f} MB",
+                        flush=True,
+                    )
+                return str(r["status"])
+
+        resultados_g = await asyncio.gather(
+            *(_worker_glm(idx, dia_alvo) for idx, dia_alvo in dias_glm)
+        )
+        relatorio["goes19_glm"] = {"dias_baixados": sum(1 for st in resultados_g if st == "ok")}
 
     return relatorio

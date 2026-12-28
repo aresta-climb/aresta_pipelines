@@ -21,6 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote
 
+import h5py
 import numcodecs.blosc as blosc
 import numpy as np
 import zstandard as zstd
@@ -138,6 +139,63 @@ def gerar_xml_list_bucket_s3(prefixos: list[str]) -> bytes:
         '<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
         f"{itens}</ListBucketResult>"
     ).encode()
+
+
+def gerar_xml_list_keys_s3(chaves: list[str]) -> bytes:
+    """Gera XML `ListBucketResult` fiel ao S3 da AWS com `<Contents><Key>`."""
+    itens = "".join(f"<Contents><Key>{k}</Key></Contents>" for k in chaves)
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
+        f"{itens}</ListBucketResult>"
+    ).encode()
+
+
+def gerar_netcdf_glm_bytes(
+    product_time_j2000_s: float,
+    flashes: list[tuple[float, float, int, int, int, int]],
+) -> bytes:
+    """Gera um NetCDF4/HDF5 real fiel ao `OR_GLM-L2-LCFA_G19_*.nc` da NOAA.
+
+    Cada item de `flashes` é `(lat, lon, offset_u16, energia_u16, area_u16, quality_flag_u16)`.
+    """
+    buf = io.BytesIO()
+    with h5py.File(buf, "w") as f:
+        f.create_dataset("product_time", data=np.float64(product_time_j2000_s))
+        n = len(flashes)
+        f.create_dataset("flash_lat", data=np.array([x[0] for x in flashes], dtype=np.float32))
+        f.create_dataset("flash_lon", data=np.array([x[1] for x in flashes], dtype=np.float32))
+        ds_off = f.create_dataset(
+            "flash_time_offset_of_first_event",
+            data=np.array([x[2] for x in flashes], dtype=np.uint16).view(np.int16),
+        )
+        ds_off.attrs["_Unsigned"] = "true"
+        ds_off.attrs["scale_factor"] = np.array([0.001], dtype=np.float32)
+        ds_off.attrs["add_offset"] = np.array([-5.0], dtype=np.float32)
+
+        ds_en = f.create_dataset(
+            "flash_energy",
+            data=np.array([x[3] for x in flashes], dtype=np.uint16).view(np.int16),
+        )
+        ds_en.attrs["_Unsigned"] = "true"
+        ds_en.attrs["scale_factor"] = np.array([1e-15], dtype=np.float32)
+        ds_en.attrs["add_offset"] = np.array([0.0], dtype=np.float32)
+
+        ds_ar = f.create_dataset(
+            "flash_area",
+            data=np.array([x[4] for x in flashes], dtype=np.uint16).view(np.int16),
+        )
+        ds_ar.attrs["_Unsigned"] = "true"
+        ds_ar.attrs["scale_factor"] = np.array([1e5], dtype=np.float32)
+        ds_ar.attrs["add_offset"] = np.array([0.0], dtype=np.float32)
+
+        ds_qf = f.create_dataset(
+            "flash_quality_flag",
+            data=np.array([x[5] for x in flashes], dtype=np.uint16).view(np.int16),
+        )
+        ds_qf.attrs["_Unsigned"] = "true"
+        assert ds_qf.shape == (n,)
+    return buf.getvalue()
 
 
 def gerar_chunk_pardig_zstd(celulas_taxa_mh: dict[tuple[int, int], float]) -> bytes:

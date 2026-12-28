@@ -29,8 +29,10 @@ from aresta_pipelines.fakes.servidor_http_fake import (
     ServidorHttpFake,
     gerar_arquivo_om_bytes,
     gerar_chunk_pardig_zstd,
+    gerar_netcdf_glm_bytes,
     gerar_shard_weathernext_zarr,
     gerar_xml_list_bucket_s3,
+    gerar_xml_list_keys_s3,
     gerar_zip_inmet_bytes,
 )
 from aresta_pipelines.orquestrador import (
@@ -95,6 +97,18 @@ def _preparar_ambiente_integracao(tmp_path: Path) -> tuple[ServidorHttpFake, Pat
         "/pardig/20261220T000000/predictions.zarr/precipitation/c/0/0",
         gerar_chunk_pardig_zstd({(700, 3160): 0.02}),
     )
+
+    # GOES-19 GLM em 2026-12-20 (doy 354) hora 00
+    chave_glm = "GLM-L2-LCFA/2026/354/00/OR_GLM-L2-LCFA_G19_s20263540000000.nc"
+    srv.registrar(
+        "/glm/?list-type=2&prefix=GLM-L2-LCFA/2026/354/00/&max-keys=1000",
+        gerar_xml_list_keys_s3([chave_glm]),
+    )
+    prod_s = float(
+        int(datetime(2026, 12, 20, 0, 0, tzinfo=UTC).timestamp())
+        - int(datetime(2000, 1, 1, 12, 0, tzinfo=UTC).timestamp())
+    )
+    srv.registrar(f"/glm/{chave_glm}", gerar_netcdf_glm_bytes(prod_s, [(-19.9, -43.9, 6000, 50, 10, 0)]))
 
     # WeatherNext 3 GCS
     idx_00 = indice_init_para_utc(datetime(2026, 12, 20, 0, 0, tzinfo=UTC))
@@ -184,6 +198,8 @@ def test_executar_piloto_e_download_completo_ponta_a_ponta_com_fakes_reais(tmp_p
                 endereco_local="127.0.0.1",
                 fontes_dynamical=("nasa_imerg_late", "ecmwf_ifs_ens"),
                 abridor_zarr=lambda url: grp_obs if "imerg" in url else grp_ens,
+                url_goes19_s3=f"{srv.url_base}/glm",
+                horas_glm=(0,),
             )
         )
 
@@ -191,6 +207,7 @@ def test_executar_piloto_e_download_completo_ponta_a_ponta_com_fakes_reais(tmp_p
     assert res_dl["open_meteo_convectivo"] == {"ecmwf_ifs025": 1, "dwd_icon": 0}
     assert res_dl["dynamical_obs"] == {"nasa_imerg_late": 1}
     assert res_dl["dynamical_previsoes"] == {"ecmwf_ifs_ens": 1}
+    assert res_dl["goes19_glm"]["dias_baixados"] == 1
     assert res_dl["pardig"]["dias_baixados"] == 1
     assert res_dl["weathernext"]["dias_baixados"] == 1
     assert res_dl["cemaden"]["status"] == "aguardando_csvs_manuais"

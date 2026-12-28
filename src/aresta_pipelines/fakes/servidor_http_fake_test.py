@@ -18,8 +18,10 @@ from aresta_pipelines.fakes.servidor_http_fake import (
     gerar_coordinates_om_bytes,
     gerar_indice_binarypb_bytes,
     gerar_json_cemaden_bytes,
+    gerar_netcdf_glm_bytes,
     gerar_shard_weathernext_zarr,
     gerar_xml_list_bucket_s3,
+    gerar_xml_list_keys_s3,
     gerar_zip_inmet_bytes,
 )
 
@@ -82,6 +84,8 @@ def test_geradores_de_fixtures_binarias_reais_produzem_formatos_validos(tmp_path
     assert len(gerar_zip_inmet_bytes({"a.CSV": "ok"})) > 10
     assert b"estacoes(" in gerar_json_cemaden_bytes([{"idestacao": 1}])
     assert b"ListBucketResult" in gerar_xml_list_bucket_s3(["data_run/m/2026/12/20/0000Z/"])
+    assert b"<Key>a.nc</Key>" in gerar_xml_list_keys_s3(["a.nc"])
+    assert len(gerar_netcdf_glm_bytes(841492800.0, [(-19.9, -43.9, 6000, 100, 50, 0)])) > 100
     assert len(gerar_chunk_pardig_zstd({(700, 3160): 0.01})) > 10
     shard = gerar_shard_weathernext_zarr({0: np.ones((SHARD_T, INNER_Y, INNER_X), dtype=np.float32)})
     assert len(shard) > 1156

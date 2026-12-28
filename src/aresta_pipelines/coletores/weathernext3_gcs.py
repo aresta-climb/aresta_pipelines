@@ -296,6 +296,7 @@ async def coletar_dia_weathernext3_gcs_async(
     dir_saida: Path | None = None,
     sobrescrever: bool = False,
     concorrencia_http: int = 24,
+    concorrencia_rodadas: int = 4,
     url_stats_base: str = URL_WEATHERNEXT_STATS_BASE,
     url_spatial_meta: str = URL_WEATHERNEXT_SPATIAL_META,
     provedor_token: Callable[[], str] = obter_token_adc,
@@ -359,9 +360,6 @@ async def coletar_dia_weathernext3_gcs_async(
         if var_zarr in variaveis
     ]
 
-    dfs_rodadas: list[pl.DataFrame] = []
-    rodadas_validas: list[tuple[datetime, int, int, datetime | None]] = []
-
     async with httpx.AsyncClient(
         timeout=45.0,
         limits=limites,
@@ -371,6 +369,7 @@ async def coletar_dia_weathernext3_gcs_async(
             cliente, semaforo, headers_auth, url_stats_base, atraso_retry_s
         )
 
+        candidatas: list[tuple[datetime, int, int]] = []
         for h in horas_utc:
             init_dt = datetime(dia.year, dia.month, dia.day, h, 0, tzinfo=UTC)
             idx_init = indice_init_para_utc(init_dt)
@@ -380,72 +379,94 @@ async def coletar_dia_weathernext3_gcs_async(
                 continue
             h_alvo = horizonte_alvo_rodada(h, horizonte_principal_h, horizonte_intermediario_h)
             h_ef = min(h_alvo, int(ml_arr[idx_init]))
-            pub_dt = await obter_publicado_em_utc(
-                cliente, semaforo, headers_auth, init_dt, url_spatial_meta, atraso_retry_s
-            )
-            rodadas_validas.append((init_dt, idx_init, h_ef, pub_dt))
+            candidatas.append((init_dt, idx_init, h_ef))
 
-        if not rodadas_validas:
+        if not candidatas:
             return {"dia": dia.isoformat(), "status": "sem_rodadas", "rodadas": 0}
 
-        for init_dt, idx_init, h_ef, pub_dt in rodadas_validas:
-            n_t_blocos = math.ceil(h_ef / SHARD_T)
-            matrizes = {
-                col_nome: np.full((n_cel, h_ef), np.nan, dtype=np.float32)
-                for _, col_nome, _ in vars_ativas
-            }
-
-            tarefas = [
-                _ler_shard_variavel(
-                    cliente=cliente,
-                    semaforo=semaforo,
-                    headers_auth=headers_auth,
-                    url_stats_base=url_stats_base,
-                    var_zarr=var_zarr,
-                    idx_init=idx_init,
-                    t_bloco=t_bloco,
-                    sy=sy,
-                    sx=sx,
-                    mapa_inner=mapa_ic,
-                    destino=matrizes[col_nome],
-                    h_ef=h_ef,
-                    tipo_conv=conv,
-                    atraso_retry_s=atraso_retry_s,
+        pubs = await asyncio.gather(
+            *(
+                obter_publicado_em_utc(
+                    cliente, semaforo, headers_auth, init_dt, url_spatial_meta, atraso_retry_s
                 )
-                for var_zarr, col_nome, conv in vars_ativas
-                for t_bloco in range(n_t_blocos)
-                for (sy, sx), mapa_ic in shards_prontos.items()
-            ]
-            await asyncio.gather(*tarefas)
+                for init_dt, _, _ in candidatas
+            )
+        )
+        rodadas_validas = [
+            (init_dt, idx_init, h_ef, pub_dt)
+            for (init_dt, idx_init, h_ef), pub_dt in zip(candidatas, pubs, strict=True)
+        ]
 
-            dados_vars = {k: np.ascontiguousarray(v).ravel() for k, v in matrizes.items()}
-            u = dados_vars.get("vento_u_ms")
-            v = dados_vars.get("vento_v_ms")
-            if u is not None and v is not None:
-                dir_g = (np.degrees(np.arctan2(-u, -v)) + 360.0) % 360.0
-                dados_vars["vento_dir_graus"] = dir_g.astype(np.float32)
+        sem_rodadas = asyncio.Semaphore(concorrencia_rodadas)
 
-            lead_arr = np.tile(np.arange(1, h_ef + 1, dtype=np.int16), n_cel)
-            cel_col = np.repeat(celula_ids, h_ef)
-            init_us = int(init_dt.timestamp() * 1_000_000)
-            valid_us = init_us + lead_arr.astype(np.int64) * 3_600_000_000
+        async def _coletar_rodada(
+            init_dt: datetime,
+            idx_init: int,
+            h_ef: int,
+            pub_dt: datetime | None,
+        ) -> pl.DataFrame:
+            async with sem_rodadas:
+                n_t_blocos = math.ceil(h_ef / SHARD_T)
+                matrizes = {
+                    col_nome: np.full((n_cel, h_ef), np.nan, dtype=np.float32)
+                    for _, col_nome, _ in vars_ativas
+                }
 
-            colunas: dict[str, object] = {
-                "reference_time_utc": pl.Series(
-                    np.full(n_cel * h_ef, init_us, dtype=np.int64)
-                ).cast(pl.Datetime("us", "UTC")),
-                "created_at_utc": pl.Series(
-                    [pub_dt] * (n_cel * h_ef),
-                    dtype=pl.Datetime("us", "UTC"),
-                ),
-                "valid_time_utc": pl.Series(valid_us).cast(pl.Datetime("us", "UTC")),
-                "lead_hours": pl.Series(lead_arr, dtype=pl.Int16),
-                "celula_id": pl.Series(cel_col, dtype=pl.String),
-            }
-            for col_nome, vec in dados_vars.items():
-                colunas[col_nome] = pl.Series(vec, dtype=pl.Float32)
+                tarefas = [
+                    _ler_shard_variavel(
+                        cliente=cliente,
+                        semaforo=semaforo,
+                        headers_auth=headers_auth,
+                        url_stats_base=url_stats_base,
+                        var_zarr=var_zarr,
+                        idx_init=idx_init,
+                        t_bloco=t_bloco,
+                        sy=sy,
+                        sx=sx,
+                        mapa_inner=mapa_ic,
+                        destino=matrizes[col_nome],
+                        h_ef=h_ef,
+                        tipo_conv=conv,
+                        atraso_retry_s=atraso_retry_s,
+                    )
+                    for var_zarr, col_nome, conv in vars_ativas
+                    for t_bloco in range(n_t_blocos)
+                    for (sy, sx), mapa_ic in shards_prontos.items()
+                ]
+                await asyncio.gather(*tarefas)
 
-            dfs_rodadas.append(pl.DataFrame(colunas))
+                dados_vars = {k: np.ascontiguousarray(v).ravel() for k, v in matrizes.items()}
+                u = dados_vars.get("vento_u_ms")
+                v = dados_vars.get("vento_v_ms")
+                if u is not None and v is not None:
+                    dir_g = (np.degrees(np.arctan2(-u, -v)) + 360.0) % 360.0
+                    dados_vars["vento_dir_graus"] = dir_g.astype(np.float32)
+
+                lead_arr = np.tile(np.arange(1, h_ef + 1, dtype=np.int16), n_cel)
+                cel_col = np.repeat(celula_ids, h_ef)
+                init_us = int(init_dt.timestamp() * 1_000_000)
+                valid_us = init_us + lead_arr.astype(np.int64) * 3_600_000_000
+
+                colunas: dict[str, object] = {
+                    "reference_time_utc": pl.Series(
+                        np.full(n_cel * h_ef, init_us, dtype=np.int64)
+                    ).cast(pl.Datetime("us", "UTC")),
+                    "created_at_utc": pl.Series(
+                        [pub_dt] * (n_cel * h_ef),
+                        dtype=pl.Datetime("us", "UTC"),
+                    ),
+                    "valid_time_utc": pl.Series(valid_us).cast(pl.Datetime("us", "UTC")),
+                    "lead_hours": pl.Series(lead_arr, dtype=pl.Int16),
+                    "celula_id": pl.Series(cel_col, dtype=pl.String),
+                }
+                for col_nome, vec in dados_vars.items():
+                    colunas[col_nome] = pl.Series(vec, dtype=pl.Float32)
+
+                return pl.DataFrame(colunas)
+
+        dfs_rodadas = list(
+            await asyncio.gather(*(_coletar_rodada(*r) for r in rodadas_validas))
+        )
 
     df_dia = pl.concat(dfs_rodadas, how="vertical")
     pasta.mkdir(parents=True, exist_ok=True)

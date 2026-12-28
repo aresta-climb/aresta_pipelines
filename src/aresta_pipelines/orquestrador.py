@@ -16,6 +16,7 @@ import asyncio
 import json
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -56,6 +57,25 @@ ORDEM_FONTES_PADRAO: tuple[str, ...] = (
     "pardig",
     "weathernext",
 )
+
+# Modelos mais pesados iniciam primeiro em cada dia para evitar cauda ociosa no pool
+_PRIORIDADE_PESO_OM: dict[str, int] = {
+    "ecmwf_ifs": 0,
+    "ukmo_global_deterministic_10km": 1,
+    "ncep_gfs013": 2,
+    "dwd_icon": 3,
+    "cma_grapes_global": 4,
+    "cmc_gem_gdps_15km": 5,
+    "ecmwf_ifs025": 6,
+    "meteofrance_arpege_world025": 7,
+    "dwd_icon_global_native": 8,
+    "ecmwf_aifs025_single": 9,
+    "ncep_gfs025": 10,
+    "ncep_aigfs025": 11,
+    "ncep_hgefs025_ensemble_mean": 12,
+    "dwd_aicon_global_native": 13,
+    "jma_gsm": 14,
+}
 
 
 def iterar_dias(inicio: date, fim: date) -> list[date]:
@@ -195,9 +215,15 @@ async def executar_download_completo(
     url_wn3_stats: str = URL_WEATHERNEXT_STATS_BASE,
     url_wn3_spatial: str = URL_WEATHERNEXT_SPATIAL_META,
     provedor_token: Callable[[], str] = obter_token_adc,
-    concorrencia_modelos_om: int = 3,
+    workers_om: int = 10,
+    workers_pardig: int = 8,
+    workers_wn3: int = 4,
 ) -> dict[str, object]:
-    """Executa o download completo e retomável na ordem: Open-Meteo -> INMET/CEMADEN -> PARDIG -> WN3."""
+    """Executa o download completo e retomável na ordem: Open-Meteo -> INMET/CEMADEN -> PARDIG -> WN3.
+
+    Usa pools multi-thread com um event loop `asyncio` dedicado por worker, eliminando barreiras
+    por dia e espalhando fluxos HTTP/1.1, TLS e compressão Zstd/Parquet por múltiplos núcleos e links.
+    """
     garantir_diretorios_base(raiz_dados)
     dir_malha = raiz_dados / "parquet" / "malha" / "celulas_por_modelo"
     dir_obs = raiz_dados / "parquet" / "observacoes"
@@ -205,43 +231,46 @@ async def executar_download_completo(
     modelos_alvo = modelos_open_meteo or tuple(m.modelo_id for m in MODELOS_OPEN_METEO)
     relatorio: dict[str, object] = {}
 
-    # 1. Open-Meteo S3 primeiro, dia a dia do mais antigo para o mais recente (blindagem contra expiração)
+    # 1. Open-Meteo S3 primeiro em fila cronológica única (sem barreira por dia, dias mais antigos antes)
     if "open_meteo" in fontes:
-        dias_om = iterar_dias(inicio, fim)
-        contagem_om: dict[str, int] = {m: 0 for m in modelos_alvo}
-        sem_om = asyncio.Semaphore(concorrencia_modelos_om)
+        modelos_ordenados = sorted(modelos_alvo, key=lambda m: _PRIORIDADE_PESO_OM.get(m, 99))
+        tarefas_om: list[tuple[date, str]] = [
+            (dia, modelo_id)
+            for dia in iterar_dias(inicio, fim)
+            for modelo_id in modelos_ordenados
+            if (
+                intervalo_efetivo_modelo(modelo_id, inicio, fim)[0]
+                <= dia
+                <= intervalo_efetivo_modelo(modelo_id, inicio, fim)[1]
+            )
+        ]
 
-        async def _baixar_modelo_dia(dia_alvo: date, modelo_id: str) -> None:
-            async with sem_om:
-                t0 = time.perf_counter()
-                r = await coletar_dia_open_meteo(
+        def _worker_om(par: tuple[date, str]) -> tuple[str, str]:
+            dia_alvo, modelo_id = par
+            t0 = time.perf_counter()
+            r = asyncio.run(
+                coletar_dia_open_meteo(
                     modelo_id=modelo_id,
                     dia=dia_alvo,
                     caminho_celulas=dir_malha / f"{modelo_id}.parquet",
                     dir_saida=dir_prev / "open_meteo" / f"modelo={modelo_id}",
-                    concorrencia_ranges=32,
+                    concorrencia_ranges=48,
                     url_base_s3=url_base_s3,
                 )
-                if r["status"] == "ok":
-                    contagem_om[modelo_id] += 1
-                    print(
-                        f"  [OM {dia_alvo}] {modelo_id:30s} | {time.perf_counter()-t0:5.1f}s | "
-                        f"runs={r.get('rodadas')} | {r.get('tamanho_bytes', 0)/1e6:5.2f} MB",
-                        flush=True,
-                    )
-
-        for dia in dias_om:
-            elegiveis = [
-                m
-                for m in modelos_alvo
-                if (
-                    intervalo_efetivo_modelo(m, inicio, fim)[0]
-                    <= dia
-                    <= intervalo_efetivo_modelo(m, inicio, fim)[1]
+            )
+            if r["status"] == "ok":
+                print(
+                    f"  [OM {dia_alvo}] {modelo_id:30s} | {time.perf_counter()-t0:5.1f}s | "
+                    f"runs={r.get('rodadas')} | {r.get('tamanho_bytes', 0)/1e6:5.2f} MB",
+                    flush=True,
                 )
-            ]
-            if elegiveis:
-                await asyncio.gather(*(_baixar_modelo_dia(dia, m) for m in elegiveis))
+            return modelo_id, str(r["status"])
+
+        contagem_om: dict[str, int] = {m: 0 for m in modelos_alvo}
+        with ThreadPoolExecutor(max_workers=workers_om) as pool:
+            for modelo_id, st in pool.map(_worker_om, tarefas_om):
+                if st == "ok":
+                    contagem_om[modelo_id] += 1
         relatorio["open_meteo"] = contagem_om
 
     # 2. INMET horário
@@ -260,50 +289,64 @@ async def executar_download_completo(
             dir_saida=dir_obs / "cemaden",
         )
 
-    # 4. PARDIG-NRT (Brasil inteiro)
+    # 4. PARDIG-NRT (Brasil inteiro) em paralelo por dia
     if "pardig" in fontes:
-        dias = iterar_dias(inicio, fim)
-        baixados = 0
-        for i, dia in enumerate(dias, 1):
+        dias_pardig = iterar_dias(inicio, fim)
+        total_p = len(dias_pardig)
+
+        def _worker_pardig(par: tuple[int, date]) -> str:
+            idx, dia_alvo = par
             t0 = time.perf_counter()
-            r = await coletar_dia_pardig_nrt(
-                dia=dia,
-                dir_saida=dir_obs / "pardig_nrt",
-                url_base=url_pardig_base,
-                total_quadros=total_quadros_pardig,
+            r = asyncio.run(
+                coletar_dia_pardig_nrt(
+                    dia=dia_alvo,
+                    dir_saida=dir_obs / "pardig_nrt",
+                    url_base=url_pardig_base,
+                    total_quadros=total_quadros_pardig,
+                )
             )
             if r["status"] == "ok":
-                baixados += 1
                 print(
-                    f"  [PARDIG {i:3d}/{len(dias)}] {dia} | {time.perf_counter()-t0:5.1f}s | "
+                    f"  [PARDIG {idx:3d}/{total_p}] {dia_alvo} | {time.perf_counter()-t0:5.1f}s | "
                     f"q={r.get('quadros_ok')}/{total_quadros_pardig} | {r.get('tamanho_bytes', 0)/1e6:.2f} MB",
                     flush=True,
                 )
+            return str(r["status"])
+
+        with ThreadPoolExecutor(max_workers=workers_pardig) as pool:
+            baixados = sum(1 for st in pool.map(_worker_pardig, enumerate(dias_pardig, 1)) if st == "ok")
         relatorio["pardig"] = {"dias_baixados": baixados}
 
-    # 5. WeatherNext 3 GCS Zarr v3 (168 h principais + 48 h horárias)
+    # 5. WeatherNext 3 GCS Zarr v3 (168 h principais + 48 h horárias) em paralelo por dia e rodada
     if "weathernext" in fontes:
-        dias = iterar_dias(inicio, fim)
-        baixados_wn = 0
-        for i, dia in enumerate(dias, 1):
+        dias_wn = iterar_dias(inicio, fim)
+        total_wn = len(dias_wn)
+
+        def _worker_wn3(par: tuple[int, date]) -> str:
+            idx, dia_alvo = par
             t0 = time.perf_counter()
-            r = await coletar_dia_weathernext3_gcs_async(
-                dia=dia,
-                horas_utc=horas_wn3,
-                variaveis=variaveis_wn3,
-                caminho_celulas=dir_malha / "weathernext_3.parquet",
-                dir_saida=dir_prev / "weathernext_3" / "resolucao=0p1",
-                url_stats_base=url_wn3_stats,
-                url_spatial_meta=url_wn3_spatial,
-                provedor_token=provedor_token,
+            r = asyncio.run(
+                coletar_dia_weathernext3_gcs_async(
+                    dia=dia_alvo,
+                    horas_utc=horas_wn3,
+                    variaveis=variaveis_wn3,
+                    caminho_celulas=dir_malha / "weathernext_3.parquet",
+                    dir_saida=dir_prev / "weathernext_3" / "resolucao=0p1",
+                    url_stats_base=url_wn3_stats,
+                    url_spatial_meta=url_wn3_spatial,
+                    provedor_token=provedor_token,
+                )
             )
             if r["status"] == "ok":
-                baixados_wn += 1
                 print(
-                    f"  [WN3    {i:3d}/{len(dias)}] {dia} | {time.perf_counter()-t0:5.1f}s | "
+                    f"  [WN3    {idx:3d}/{total_wn}] {dia_alvo} | {time.perf_counter()-t0:5.1f}s | "
                     f"runs={r.get('rodadas')} | {r.get('tamanho_bytes', 0)/1e6:.2f} MB",
                     flush=True,
                 )
+            return str(r["status"])
+
+        with ThreadPoolExecutor(max_workers=workers_wn3) as pool:
+            baixados_wn = sum(1 for st in pool.map(_worker_wn3, enumerate(dias_wn, 1)) if st == "ok")
         relatorio["weathernext"] = {"dias_baixados": baixados_wn}
 
     return relatorio

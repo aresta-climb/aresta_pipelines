@@ -308,11 +308,10 @@ async def coletar_dia_open_meteo(
             }
 
         semaforo = asyncio.Semaphore(concorrencia_ranges)
-        dfs_rodadas: list[pl.DataFrame] = []
-        latencias_h: list[float] = []
-        vars_encontradas_ultima: list[str] = []
 
-        for run in rodadas:
+        async def _coletar_rodada(
+            run: str,
+        ) -> tuple[pl.DataFrame, float, list[str], int] | None:
             url_run = (
                 f"{url_base_s3.rstrip('/')}/data_run/{modelo_id}/"
                 f"{dia.year:04d}/{dia.month:02d}/{dia.day:02d}/{run}"
@@ -321,13 +320,13 @@ async def coletar_dia_open_meteo(
                 cliente, "GET", f"{url_run}/meta.json", atraso_retry_s=atraso_retry_s
             )
             if resp_meta.status_code == 404:
-                continue
+                return None
             resp_meta.raise_for_status()
             meta = resp_meta.json()
 
             ref_dt = datetime.fromisoformat(meta["reference_time"])
             created_dt = datetime.fromisoformat(meta["created_at"])
-            latencias_h.append(round((created_dt - ref_dt).total_seconds() / 3600.0, 2))
+            lat_h = round((created_dt - ref_dt).total_seconds() / 3600.0, 2)
 
             valid_dts_all = [
                 datetime.fromisoformat(v if len(v) > 17 else v.replace("Z", ":00Z"))
@@ -339,7 +338,7 @@ async def coletar_dia_open_meteo(
                 if (dt_v - ref_dt).total_seconds() <= horizonte_horas * 3600.0
             )
             if n_passos_alvo == 0:
-                continue
+                return None
 
             resultados_vars = await asyncio.gather(
                 *(
@@ -359,14 +358,15 @@ async def coletar_dia_open_meteo(
             )
 
             matrizes: dict[str, np.ndarray] = {}
+            bytes_run = 0
             for var, (mat, nbytes) in zip(spec.variaveis, resultados_vars, strict=True):
-                bytes_rede_total += nbytes
+                bytes_run += nbytes
                 if mat is not None:
                     matrizes[var] = mat
 
             if not matrizes:
-                continue
-            vars_encontradas_ultima = sorted(matrizes.keys())
+                return None
+            vars_enc = sorted(matrizes.keys())
 
             n_t_real = min(m.shape[1] for m in matrizes.values())
             valid_usados = (
@@ -409,7 +409,19 @@ async def coletar_dia_open_meteo(
                     vec = np.where(np.isfinite(vec) & (vec < 0), np.float32(0.0), vec)
                 colunas[var] = pl.Series(vec, dtype=pl.Float32)
 
-            dfs_rodadas.append(pl.DataFrame(colunas))
+            return pl.DataFrame(colunas), lat_h, vars_enc, bytes_run
+
+        resultados_rodadas = await asyncio.gather(*(_coletar_rodada(run) for run in rodadas))
+        dfs_rodadas: list[pl.DataFrame] = []
+        latencias_h: list[float] = []
+        vars_encontradas_ultima: list[str] = []
+        for item in resultados_rodadas:
+            if item is not None:
+                df_r, lat_h, vars_enc, bytes_run = item
+                dfs_rodadas.append(df_r)
+                latencias_h.append(lat_h)
+                vars_encontradas_ultima = vars_enc
+                bytes_rede_total += bytes_run
 
     if not dfs_rodadas:
         return {

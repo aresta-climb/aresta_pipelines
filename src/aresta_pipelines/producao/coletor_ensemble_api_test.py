@@ -25,8 +25,10 @@ from aresta_pipelines.producao.pontos_producao import PontoProducao
 
 
 def test_coletar_modelo_ensemble_api_gera_membros_brutos_quantis_cape_e_respeita_lotes():
-    assert len(MODELOS_ENSEMBLE_API) == 6
-    assert "google_weathernext2_ensemble" not in {m.fonte_id for m in MODELOS_ENSEMBLE_API}
+    assert {m.fonte_id for m in MODELOS_ENSEMBLE_API} == {
+        "dwd_icon_global_eps",
+        "cmc_gem_geps",
+    }
 
     srv = ServidorHttpFake()
     r2 = ClienteR2Fake()
@@ -217,10 +219,10 @@ def test_coletar_modelo_ensemble_api_falha_rapido_com_credencial_zero_trust_inco
 
 def test_calcular_pausa_segura_e_cadencia_adaptativa_com_erro_429_sem_vazar_coordenadas():
     spec_icon = next(m for m in MODELOS_ENSEMBLE_API if m.fonte_id == "dwd_icon_global_eps")
-    spec_aigefs = next(m for m in MODELOS_ENSEMBLE_API if m.fonte_id == "ncep_aigefs025")
+    spec_gem = next(m for m in MODELOS_ENSEMBLE_API if m.fonte_id == "cmc_gem_geps")
     # icon_global: 5 locais * (7/14) * (4 * 40 / 10) = 40 chamadas ponderadas -> (40 / 420) * 60 = 5.714s
     assert abs(calcular_pausa_segura_lote_s(spec_icon, tamanho_lote=5, forecast_days=7) - (40.0 / 420.0 * 60.0)) < 1e-6
-    assert calcular_pausa_segura_lote_s(spec_aigefs, tamanho_lote=5, forecast_days=7) > 3.0
+    assert calcular_pausa_segura_lote_s(spec_gem, tamanho_lote=5, forecast_days=7) > 3.0
 
     srv = ServidorHttpFake()
     r2 = ClienteR2Fake()

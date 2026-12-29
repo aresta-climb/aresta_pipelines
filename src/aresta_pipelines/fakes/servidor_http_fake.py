@@ -300,6 +300,7 @@ class ServidorHttpFake:
         self._respostas_fila: dict[str, list[tuple[int, bytes, dict[str, str]]]] = {}
         self._requisicoes: list[tuple[str, str, str | None]] = []
         self._cabecalhos_requisicoes: list[tuple[str, dict[str, str]]] = []
+        self._corpos_post: list[tuple[str, bytes]] = []
         self._servidor: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
 
@@ -328,6 +329,11 @@ class ServidorHttpFake:
     def cabecalhos_requisicoes(self) -> list[tuple[str, dict[str, str]]]:
         """Histórico imutável de `(path, cabecalhos_minusculos)` recebidos pelo servidor."""
         return list(self._cabecalhos_requisicoes)
+
+    @property
+    def corpos_post(self) -> list[tuple[str, bytes]]:
+        """Histórico imutável de `(path, corpo_bytes)` recebidos via `POST`."""
+        return list(self._corpos_post)
 
     @property
     def url_base(self) -> str:
@@ -419,6 +425,12 @@ class ServidorHttpFake:
 
             def do_HEAD(self) -> None:
                 self._responder(apenas_cabecalho=True)
+
+            def do_POST(self) -> None:
+                tam = int(self.headers.get("Content-Length", "0"))
+                corpo = self.rfile.read(tam)
+                dono._corpos_post.append((self.path, corpo))
+                self._responder(apenas_cabecalho=False)
 
         self._servidor = ThreadingHTTPServer(("127.0.0.1", 0), Manipulador)
         self._thread = threading.Thread(target=self._servidor.serve_forever, daemon=True)

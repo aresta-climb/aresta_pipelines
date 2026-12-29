@@ -12,7 +12,7 @@ Este repositório segue integralmente o [AGENTS.md](AGENTS.md):
 - **Espelhamento 1:1** (`modulo.py` ↔ `modulo_test.py`) em `src/aresta_pipelines/` e `tests/`.
 - **100% de cobertura comportamental** exigida em `pyproject.toml` (`pytest --cov=aresta_pipelines --cov=tests --cov-fail-under=100`).
 - **Proibição de mocks** (`unittest.mock`, `MagicMock`, `patch`, `monkeypatch` mutável) e de `except` genéricos silenciosos (auditado por AST em `tests/governanca_testes_test.py`), utilizando bibliotecas de **Fakes determinísticos** (`src/aresta_pipelines/fakes/`) testadas em `*_fake_test.py`.
-- **OpenSpec (`openspec/`)**: toda nova camada de dataset ou modelo (como `openspec/changes/golden-set-observacoes-v1/`) é especificada antes da implementação e documentada por **Fichas Técnicas em Markdown** legíveis por humanos em `docs/fichas_tecnicas/`.
+- **OpenSpec (`openspec/`)**: toda nova camada de dataset ou modelo (como `openspec/changes/golden-set-observacoes-v1/`) é especificada antes da implementação e documentada por **Fichas Técnicas em Markdown** legíveis por humanos co-locadas junto aos módulos em `src/aresta_pipelines/observacoes/` (e copiadas para as pastas de saída em `dados/`).
 - **Observabilidade no Sentry**: todas as falhas de produção e CLI são reportadas ao projeto Sentry `aresta_pipelines` (`SENTRY_DSN`), roteadas automaticamente para Issues neste repositório pelo `aresta-alertas-worker`.
 
 ## Fontes de Dados do Recorte A (`2026-09-01` a `2026-12-27`)

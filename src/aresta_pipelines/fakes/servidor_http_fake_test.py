@@ -63,8 +63,17 @@ def test_servidor_http_fake_suporta_get_head_range_sufixo_404_e_falhas_programad
             r_404 = cli.get(f"{srv.url_base}/nao_existe")
             assert r_404.status_code == 404
 
-    assert len(srv.requisicoes) == 7
-    assert len(srv.cabecalhos_requisicoes) == 7
+            srv.programar_respostas(
+                "/limite",
+                [(429, b'{"error":true,"reason":"Minutely API request limit exceeded"}', {"Retry-After": "65"})],
+            )
+            r_429 = cli.get(f"{srv.url_base}/limite")
+            assert r_429.status_code == 429
+            assert r_429.headers["retry-after"] == "65"
+            assert b"Minutely" in r_429.content
+
+    assert len(srv.requisicoes) == 8
+    assert len(srv.cabecalhos_requisicoes) == 8
     assert any(
         path == "/arquivo.bin" and hdrs.get("x-teste-header") == "valor-ok"
         for path, hdrs in srv.cabecalhos_requisicoes

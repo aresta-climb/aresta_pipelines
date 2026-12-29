@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -24,7 +25,10 @@ import httpx
 import numpy as np
 import polars as pl
 
-from aresta_pipelines.coletores.http_resiliente import requisitar_com_retry
+from aresta_pipelines.coletores.http_resiliente import (
+    extrair_motivo_erro_http,
+    requisitar_com_retry,
+)
 from aresta_pipelines.configuracao import URL_OPENMETEO_S3
 from aresta_pipelines.producao.pontos_producao import (
     CelulaProducao,
@@ -34,6 +38,8 @@ from aresta_pipelines.producao.pontos_producao import (
 from aresta_pipelines.producao.r2_sigv4 import InterfaceClienteR2
 
 URL_ENSEMBLE_API_PADRAO = "https://ensemble-api.open-meteo.com/v1/ensemble"
+# Teto alvo abaixo de 600 chamadas ponderadas/min para deixar margem de 30% ao aresta_backend no mesmo IP
+TETO_CHAMADAS_PONDERADAS_POR_MINUTO = 420.0
 
 
 @dataclass(frozen=True)
@@ -47,6 +53,18 @@ class DefinicaoEnsembleApi:
     passo_graus: float
     ny_grade: int
     nx_grade: int
+    n_membros: int = 1
+
+
+def calcular_pausa_segura_lote_s(
+    spec: DefinicaoEnsembleApi,
+    tamanho_lote: int,
+    forecast_days: int,
+    teto_chamadas_por_minuto: float = TETO_CHAMADAS_PONDERADAS_POR_MINUTO,
+) -> float:
+    """Calcula a pausa mínima entre lotes segundo a fórmula ponderada do Open-Meteo (< 600 chamadas/min)."""
+    peso_lote = tamanho_lote * (forecast_days / 14.0) * ((len(spec.variaveis) * spec.n_membros) / 10.0)
+    return max(0.0, (peso_lote / teto_chamadas_por_minuto) * 60.0)
 
 
 MODELOS_ENSEMBLE_API: tuple[DefinicaoEnsembleApi, ...] = (
@@ -58,6 +76,7 @@ MODELOS_ENSEMBLE_API: tuple[DefinicaoEnsembleApi, ...] = (
         passo_graus=0.25,
         ny_grade=721,
         nx_grade=1440,
+        n_membros=40,
     ),
     DefinicaoEnsembleApi(
         fonte_id="cmc_gem_geps",
@@ -67,6 +86,7 @@ MODELOS_ENSEMBLE_API: tuple[DefinicaoEnsembleApi, ...] = (
         passo_graus=0.5,
         ny_grade=361,
         nx_grade=720,
+        n_membros=21,
     ),
     DefinicaoEnsembleApi(
         fonte_id="ukmo_global_ensemble_20km",
@@ -76,6 +96,7 @@ MODELOS_ENSEMBLE_API: tuple[DefinicaoEnsembleApi, ...] = (
         passo_graus=0.2,
         ny_grade=901,
         nx_grade=1800,
+        n_membros=18,
     ),
     DefinicaoEnsembleApi(
         fonte_id="google_weathernext2_ensemble",
@@ -85,6 +106,7 @@ MODELOS_ENSEMBLE_API: tuple[DefinicaoEnsembleApi, ...] = (
         passo_graus=0.25,
         ny_grade=721,
         nx_grade=1440,
+        n_membros=64,
     ),
     DefinicaoEnsembleApi(
         fonte_id="ncep_aigefs025",
@@ -94,6 +116,7 @@ MODELOS_ENSEMBLE_API: tuple[DefinicaoEnsembleApi, ...] = (
         passo_graus=0.25,
         ny_grade=721,
         nx_grade=1440,
+        n_membros=31,
     ),
     DefinicaoEnsembleApi(
         fonte_id="ecmwf_ifs025_ensemble_cape",
@@ -103,6 +126,7 @@ MODELOS_ENSEMBLE_API: tuple[DefinicaoEnsembleApi, ...] = (
         passo_graus=0.25,
         ny_grade=721,
         nx_grade=1440,
+        n_membros=51,
     ),
     DefinicaoEnsembleApi(
         fonte_id="ncep_gefs025_cape",
@@ -112,6 +136,7 @@ MODELOS_ENSEMBLE_API: tuple[DefinicaoEnsembleApi, ...] = (
         passo_graus=0.25,
         ny_grade=721,
         nx_grade=1440,
+        n_membros=31,
     ),
 )
 
@@ -266,9 +291,11 @@ async def coletar_modelo_ensemble_api(
     cf_access_client_secret: str | None = None,
     url_base_s3: str = URL_OPENMETEO_S3,
     tamanho_lote: int = 5,
-    pausa_entre_lotes_s: float = 2.0,
+    pausa_entre_lotes_s: float | None = None,
     forecast_days: int = 7,
     atraso_retry_s: float = 0.5,
+    atraso_429_s: float = 62.0,
+    dormir: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> dict[str, object]:
     """Coleta micro-lotes espaçados via proxy Zero Trust + Bearer da `vm-servicos` somente quando sair rodada nova."""
     cf_id = (cf_access_client_id or "").strip()
@@ -279,6 +306,11 @@ async def coletar_modelo_ensemble_api(
             "informe tanto cf_access_client_id quanto cf_access_client_secret."
         )
 
+    pausa_efetiva_s = (
+        calcular_pausa_segura_lote_s(spec, tamanho_lote, forecast_days)
+        if pausa_entre_lotes_s is None
+        else pausa_entre_lotes_s
+    )
     url_meta = f"{url_base_s3.rstrip('/')}/data/{spec.s3_meta_id}/static/meta.json"
     headers_api: dict[str, str] = {}
     if (token_proxy or "").strip():
@@ -288,7 +320,9 @@ async def coletar_modelo_ensemble_api(
         headers_api["CF-Access-Client-Secret"] = cf_secret
 
     async with httpx.AsyncClient(timeout=45.0, follow_redirects=False) as cli:
-        r_meta = await requisitar_com_retry(cli, "GET", url_meta, atraso_retry_s=atraso_retry_s)
+        r_meta = await requisitar_com_retry(
+            cli, "GET", url_meta, atraso_retry_s=atraso_retry_s, dormir=dormir
+        )
         if r_meta.status_code == 404:
             return {"fonte_id": spec.fonte_id, "status": "meta_ausente"}
         r_meta.raise_for_status()
@@ -308,13 +342,15 @@ async def coletar_modelo_ensemble_api(
         vars_csv = ",".join(spec.variaveis)
 
         chaves_pub: list[str] = []
+        fez_requisicao = False
         for escopo, cels in (("publico", cels_pub), ("calibracao", cels_cal)):
             if not cels:
                 continue
             dfs: list[pl.DataFrame] = []
             for idx in range(0, len(cels), tamanho_lote):
-                if idx > 0 and pausa_entre_lotes_s > 0:
-                    await asyncio.sleep(pausa_entre_lotes_s)
+                if fez_requisicao and pausa_efetiva_s > 0:
+                    await dormir(pausa_efetiva_s)
+                fez_requisicao = True
                 lote = cels[idx : idx + tamanho_lote]
                 lats_q = ",".join(f"{c.latitude:.4f}" for c in lote)
                 lons_q = ",".join(f"{c.longitude:.4f}" for c in lote)
@@ -324,8 +360,19 @@ async def coletar_modelo_ensemble_api(
                     f"&hourly={vars_csv}&forecast_days={forecast_days}&timezone=GMT"
                 )
                 resp = await requisitar_com_retry(
-                    cli, "GET", url, headers=headers_api, atraso_retry_s=atraso_retry_s
+                    cli,
+                    "GET",
+                    url,
+                    headers=headers_api,
+                    atraso_retry_s=atraso_retry_s,
+                    atraso_429_s=atraso_429_s,
+                    dormir=dormir,
                 )
+                if resp.status_code == 429:
+                    motivo = extrair_motivo_erro_http(resp)
+                    raise RuntimeError(
+                        f"Open-Meteo HTTP 429 em {spec.fonte_id}: {motivo or 'limite de taxa excedido'}"
+                    )
                 resp.raise_for_status()
                 corpo = resp.json()
                 itens = corpo if isinstance(corpo, list) else [corpo]

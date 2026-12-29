@@ -117,8 +117,9 @@ class ConfiguracaoExecucaoProducao:
     incluir_inpe_merge: bool = True
     incluir_imerg_late: bool = True
     incluir_chirps_prelim: bool = False
-    pausa_ensemble_api_s: float = 2.0
+    pausa_ensemble_api_s: float | None = None
     atraso_retry_s: float = 0.4
+    atraso_429_s: float = 62.0
     agora: datetime | None = None
     abridor_zarr: Callable[[str], zarr.Group] = abrir_grupo_icechunk_http
 
@@ -510,6 +511,7 @@ async def executar_ciclo_producao(cfg: ConfiguracaoExecucaoProducao) -> dict[str
                     url_base_s3=cfg.url_openmeteo_s3,
                     pausa_entre_lotes_s=cfg.pausa_ensemble_api_s,
                     atraso_retry_s=cfg.atraso_retry_s,
+                    atraso_429_s=cfg.atraso_429_s,
                 )
                 if r["status"] == "ok":
                     pont_ens[spec_e.fonte_id] = int(r["init_ts"])  # type: ignore[arg-type]

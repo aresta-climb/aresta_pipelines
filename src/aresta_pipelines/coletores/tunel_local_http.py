@@ -52,6 +52,7 @@ class TunelConnectLocal:
         self._endereco_saida = endereco_saida
         self._srv: socket.socket | None = None
         self._thread: threading.Thread | None = None
+        self._ativo = False
         self._lock = threading.Lock()
         self.conexoes_estabelecidas = 0
 
@@ -98,27 +99,33 @@ class TunelConnectLocal:
                 rem.close()
 
     def _loop_aceitar(self, srv: socket.socket) -> None:
-        while True:
-            try:
+        sel = selectors.DefaultSelector()
+        sel.register(srv, selectors.EVENT_READ)
+        try:
+            while self._ativo:
+                if not sel.select(timeout=0.01):
+                    continue
                 cli, _ = srv.accept()
-            except OSError:
-                break
-            threading.Thread(target=self._tratar_cliente, args=(cli,), daemon=True).start()
+                threading.Thread(target=self._tratar_cliente, args=(cli,), daemon=True).start()
+        finally:
+            sel.close()
 
     def __enter__(self) -> TunelConnectLocal:
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         srv.bind(("127.0.0.1", 0))
         srv.listen(128)
+        self._ativo = True
         self._srv = srv
         self._thread = threading.Thread(target=self._loop_aceitar, args=(srv,), daemon=True)
         self._thread.start()
         return self
 
     def __exit__(self, exc_type, exc, tb) -> None:
-        if self._srv is not None:
-            self._srv.close()
-            self._srv = None
+        self._ativo = False
         if self._thread is not None:
             self._thread.join(timeout=2.0)
             self._thread = None
+        if self._srv is not None:
+            self._srv.close()
+            self._srv = None

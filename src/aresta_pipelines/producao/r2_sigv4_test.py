@@ -132,15 +132,62 @@ def test_relatar_erro_sentry_envia_envelope_valido_e_valida_dsn():
 
     with _ServidorR2ESentryLocal() as srv:
         host_porta = srv.url_base.removeprefix("http://")
-        dsn = f"http://chave_pub@{host_porta}/42"
-        ok = relatar_erro_sentry(
-            dsn,
-            servico="aresta-pipelines-30m",
-            contexto="coletor_chirps",
-            erro=RuntimeError("Falha simulada de teste"),
-            tags={"fonte": "chirps"},
-        )
+        dsn = f"http://chave_pub@{host_porta}/4512685630291968"
+        try:
+            raise RuntimeError("Falha simulada de teste")
+        except RuntimeError as exc:
+            ok = relatar_erro_sentry(
+                dsn,
+                servico="aresta-pipelines-30m",
+                contexto="coletor_chirps",
+                erro=exc,
+                tags={"fonte": "chirps"},
+                ambiente="producao",
+                nivel="fatal",
+                git_sha="abc12345",
+            )
         assert ok is True
         assert len(srv.envelopes_sentry) == 1
-        assert b"Falha simulada de teste" in srv.envelopes_sentry[0]
-        assert srv.cabecalhos_recebidos[0][1] == "/api/42/envelope/"
+        envelope_txt = srv.envelopes_sentry[0].decode("utf-8")
+        assert "Falha simulada de teste" in envelope_txt
+        assert '"environment": "producao"' in envelope_txt
+        assert '"level": "fatal"' in envelope_txt
+        assert '"service": "aresta_pipelines"' in envelope_txt
+        assert '"git_sha": "abc12345"' in envelope_txt
+        assert '"frames"' in envelope_txt
+        assert srv.cabecalhos_recebidos[0][1] == "/api/4512685630291968/envelope/"
+
+
+def test_executar_com_guarda_sentry_reporta_excecao_fatal_e_propaga(monkeypatch):
+    from aresta_pipelines.producao.r2_sigv4 import (
+        executar_com_guarda_sentry,
+        resolver_ambiente_sentry,
+    )
+
+    monkeypatch.delenv("SENTRY_ENVIRONMENT", raising=False)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    assert resolver_ambiente_sentry() == "producao"
+    monkeypatch.setenv("GITHUB_ACTIONS", "false")
+    assert resolver_ambiente_sentry() == "dev"
+    monkeypatch.setenv("SENTRY_ENVIRONMENT", "beta")
+    assert resolver_ambiente_sentry() == "beta"
+
+    assert executar_com_guarda_sentry(lambda: 42, None, "cli", "ok") == 42
+
+    with _ServidorR2ESentryLocal() as srv:
+        host_porta = srv.url_base.removeprefix("http://")
+        dsn = f"http://chave_pub@{host_porta}/4512685630291968"
+        monkeypatch.setenv("GITHUB_SHA", "deadbeef1234")
+        monkeypatch.setenv("SENTRY_ENVIRONMENT", "producao")
+
+        def _falhar() -> None:
+            raise ValueError("Variavel critica ausente")
+
+        with pytest.raises(ValueError, match="Variavel critica ausente"):
+            executar_com_guarda_sentry(_falhar, dsn, "aresta-pipelines-cli", "startup")
+
+        assert len(srv.envelopes_sentry) == 1
+        corpo = srv.envelopes_sentry[0].decode("utf-8")
+        assert '"level": "fatal"' in corpo
+        assert '"git_sha": "deadbeef1234"' in corpo
+        assert "Variavel critica ausente" in corpo

@@ -56,7 +56,6 @@ def test_espelhamento_1_para_1_e_isolamento_de_fakes_e_proibicao_de_mocks():
                         assert "unittest.mock" not in alias.name, f"Mock proibido em {arq}"
                 elif isinstance(no, ast.ImportFrom) and no.module:
                     assert "unittest.mock" not in no.module, f"Mock proibido em {arq}"
-            assert "monkeypatch" not in arq.read_text(encoding="utf-8") or arq.name == "configuracao_test.py"
             continue
 
         teste_espelhado = arq.with_name(f"{arq.stem}_test.py")

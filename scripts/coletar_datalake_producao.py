@@ -14,20 +14,25 @@ import sys
 from aresta_pipelines.producao.coletor_ensemble_api import URL_ENSEMBLE_API_PADRAO
 from aresta_pipelines.producao.drive_tar_append import ClienteGoogleDriveOAuth
 from aresta_pipelines.producao.orquestrador_producao import (
+    SERVICO_SENTRY_PRODUCAO,
     ConfiguracaoExecucaoProducao,
     executar_ciclo_producao,
 )
-from aresta_pipelines.producao.r2_sigv4 import BUCKET_HISTORICO_PADRAO, ClienteR2SigV4
+from aresta_pipelines.producao.r2_sigv4 import (
+    BUCKET_HISTORICO_PADRAO,
+    ClienteR2SigV4,
+    executar_com_guarda_sentry,
+)
 
 
 def _exigir_env(nome: str) -> str:
     valor = os.environ.get(nome, "").strip()
     if not valor:
-        raise SystemExit(f"Variável de ambiente obrigatória ausente: {nome}")
+        raise RuntimeError(f"Variável de ambiente obrigatória ausente: {nome}")
     return valor
 
 
-def main() -> None:
+def _executar_cli() -> None:
     parser = argparse.ArgumentParser(
         description="Coleta incremental do Data Lake estendido (R2 v2 + append TAR Drive para CHIRPS)."
     )
@@ -81,6 +86,15 @@ def main() -> None:
     print(json.dumps(resumo, indent=2, ensure_ascii=False))
     if resumo["erros"]:
         sys.exit(1)
+
+
+def main() -> None:
+    executar_com_guarda_sentry(
+        _executar_cli,
+        dsn=os.environ.get("SENTRY_DSN"),
+        servico=SERVICO_SENTRY_PRODUCAO,
+        contexto="cli_coletar_datalake_producao",
+    )
 
 
 if __name__ == "__main__":

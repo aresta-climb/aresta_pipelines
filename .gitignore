@@ -1,5 +1,6 @@
 # Dados locais brutos, Parquet, cache e estado (NUNCA enviar ao GitHub)
 dados/
+.tmp/
 *.parquet
 *.zip
 *.tar

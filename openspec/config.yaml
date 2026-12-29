@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
+# SPDX-License-Identifier: MPL-2.0
+
+schema: spec-driven
+skillsScope: project
+
+context: |
+  Stack tecnológica: Python 3.13 (gerenciado via uv), Polars, DuckDB, PyArrow, SciPy, NumPy, XGBoost/ONNX, Pytest (100% cobertura), Ruff, contratos compartilhados via submódulo `aresta_api`.
+  Domínio: `aresta_pipelines` — Pipelines de ingestão histórica e contínua (Data Lake v2 R2/Drive), construção de datasets observacionais limpos e combinados (chuva, secagem e raios) e avaliação científica de modelos meteorológicos do ecossistema Aresta Climb.
+
+  IMPORTANTE: Você DEVE seguir rigorosamente os princípios de engenharia definidos no arquivo `AGENTS.md` na raiz do repositório.
+  Todo arquivo `.py`, `.yml`, `.yaml` (incluindo `.openspec.yaml`) e `.toml` criado no repositório DEVE conter cabeçalho SPDX `MPL-2.0` nas 5 primeiras linhas (validado em CI por `tests/validador_cabecalhos_spdx_test.py`).
+  Privacidade estrita: este repositório é público — jamais versionar `dados/`, arquivos binários/Parquet, credenciais ou dados privados (`residencia_camera`).
+
+rules:
+  proposal:
+    - "OBRIGATÓRIO estar escrito em português brasileiro (PT-BR)."
+    - "Referenciar aderência integral ao `AGENTS.md` e explicitar o que está dentro e fora de escopo."
+  specs:
+    - "OBRIGATÓRIO estar escrito em português brasileiro (PT-BR), mantendo os títulos de seção exigidos em inglês pelo schema do OpenSpec (`ADDED Requirements`, `Scenario`, etc.)."
+    - "Especificar explicitamente alinhamento temporal UTC estrito (`AT TIME ZONE 'UTC'`), schemas Parquet, colunas de auditoria e obrigatoriedade de Ficha Técnica em Markdown legível por humanos para cada dataset e modelo."
+  design:
+    - "OBRIGATÓRIO estar escrito em português brasileiro (PT-BR) e sem ASCII art (usar tabelas Markdown e diagramas Mermaid)."
+    - "Documentar a arquitetura modular em `src/aresta_pipelines/`, fronteiras de I/O testáveis com Fakes determinísticos, estratégia anti-vazamento (5-Fold espacial `0,5°`) e plano de observabilidade Sentry."
+  tasks:
+    - "OBRIGATÓRIO estar escrito em português brasileiro (PT-BR)."
+    - "Seguir TDD estrito (Red-Green-Refactor), espelhamento 1:1 (`_test.py`), 100% de cobertura comportamental, Fakes determinísticos testados e criação da Ficha Técnica em Markdown para cada dataset/modelo entregue."

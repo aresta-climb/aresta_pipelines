@@ -20,6 +20,7 @@ from aresta_pipelines.fakes.servidor_http_fake import (
     gerar_indice_binarypb_bytes,
     gerar_json_cemaden_bytes,
     gerar_netcdf_glm_bytes,
+    gerar_netcdf_mogreps_bytes,
     gerar_shard_weathernext_zarr,
     gerar_xml_list_bucket_s3,
     gerar_xml_list_keys_s3,
@@ -101,6 +102,17 @@ def test_geradores_de_fixtures_binarias_reais_produzem_formatos_validos(tmp_path
     assert b"ListBucketResult" in gerar_xml_list_bucket_s3(["data_run/m/2026/12/20/0000Z/"])
     assert b"<Key>a.nc</Key>" in gerar_xml_list_keys_s3(["a.nc"])
     assert len(gerar_netcdf_glm_bytes(841492800.0, [(-19.9, -43.9, 6000, 100, 50, 0)])) > 100
+    assert (
+        len(
+            gerar_netcdf_mogreps_bytes(
+                "air_temperature",
+                np.full((2, 2, 2), 295.0, dtype=np.float32),
+                np.array([-20.0, -19.0], dtype=np.float32),
+                np.array([-44.0, -43.0], dtype=np.float32),
+            )
+        )
+        > 100
+    )
     assert gerar_grib2_inpe_merge_bytes(np.array([[0.0, 2.5]], dtype=np.float64)).startswith(b"GRIB")
     assert len(gerar_chunk_pardig_zstd({(700, 3160): 0.01})) > 10
     shard = gerar_shard_weathernext_zarr({0: np.ones((SHARD_T, INNER_Y, INNER_X), dtype=np.float32)})

@@ -75,6 +75,7 @@ def _executar_cli() -> None:
         dsn_sentry=os.environ.get("SENTRY_DSN"),
         incluir_open_meteo_s3=not args.somente_chirps,
         incluir_ensemble_api=not args.somente_chirps,
+        incluir_ensembles_open_data=not args.somente_chirps,
         incluir_dynamical_ensembles=not args.somente_chirps,
         incluir_goes19_glm=not args.somente_chirps,
         incluir_inpe_merge=not args.somente_chirps,

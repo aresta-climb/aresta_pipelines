@@ -198,6 +198,23 @@ def gerar_netcdf_glm_bytes(
     return buf.getvalue()
 
 
+def gerar_netcdf_mogreps_bytes(
+    nome_variavel: str,
+    dados_3d: np.ndarray,
+    lats: np.ndarray,
+    lons: np.ndarray,
+) -> bytes:
+    """Gera um NetCDF4/HDF5 fiel ao Met Office MOGREPS-G (`(realization, latitude, longitude)`)."""
+    arr = np.asarray(dados_3d, dtype=np.float32)
+    buf = io.BytesIO()
+    with h5py.File(buf, "w") as f:
+        f.create_dataset("realization", data=np.arange(arr.shape[0], dtype=np.int32))
+        f.create_dataset("latitude", data=np.asarray(lats, dtype=np.float32))
+        f.create_dataset("longitude", data=np.asarray(lons, dtype=np.float32))
+        f.create_dataset(nome_variavel, data=arr, compression="gzip")
+    return buf.getvalue()
+
+
 def gerar_chunk_pardig_zstd(celulas_taxa_mh: dict[tuple[int, int], float]) -> bytes:
     """Gera um chunk global `1801 × 3600` float32 comprimido em `zstd` fiel ao PARDIG-NRT."""
     grade = np.zeros((PARDIG_TOTAL_LATS, PARDIG_TOTAL_LONS), dtype="<f4")
@@ -257,7 +274,7 @@ def gerar_grib2_inpe_merge_bytes(
     ref_val = float(np.min(arr))
     escala_dec = 2
     quant = np.rint((arr - ref_val) * (10**escala_dec)).astype(">u2")
-    sec5_body = struct.pack(">IHfHHBB", npts, 0, ref_val, 0, escala_dec, 16, 0)
+    sec5_body = struct.pack(">IHfHHBB", npts, 0, ref_val * (10**escala_dec), 0, escala_dec, 16, 0)
     sec5 = struct.pack(">IB", 5 + len(sec5_body), 5) + sec5_body
 
     sec6 = struct.pack(">IBB", 6, 6, 255)

@@ -1,0 +1,438 @@
+# SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
+# SPDX-License-Identifier: MPL-2.0
+
+"""Testes comportamentais dos coletores diretos de ensembles Open Data (AWS e GCS)."""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+from datetime import UTC, datetime, timedelta
+
+import numpy as np
+import polars as pl
+import pytest
+
+from aresta_pipelines.fakes.cliente_r2_fake import ClienteR2Fake
+from aresta_pipelines.fakes.servidor_http_fake import (
+    ServidorHttpFake,
+    gerar_grib2_inpe_merge_bytes,
+    gerar_netcdf_mogreps_bytes,
+)
+from aresta_pipelines.producao.coletor_ensembles_open_data import (
+    FONTES_ENSEMBLES_OPEN_DATA,
+    coalescer_faixas_bytes,
+    coletar_aigefs_open_data,
+    coletar_ecmwf_cape_open_data,
+    coletar_fonte_ensemble_open_data,
+    coletar_gefs_cape_open_data,
+    coletar_ukmo_mogreps_open_data,
+    gerar_ciclos_candidatos_utc,
+    parsear_idx_noaa,
+)
+from aresta_pipelines.producao.pontos_producao import PontoProducao
+
+
+def _montar_grib2_e_idx_noaa(
+    mensagens: list[tuple[str, np.ndarray]],
+    lat_ini: float = -23.0,
+    lon_ini_360: float = 315.0,
+    passo: float = 0.5,
+) -> tuple[bytes, bytes]:
+    """Concatena mensagens GRIB2 reais e gera o arquivo `.idx` correspondente."""
+    buf = bytearray()
+    linhas_idx: list[str] = []
+    for num, (desc, arr) in enumerate(mensagens, start=1):
+        offset = len(buf)
+        msg = gerar_grib2_inpe_merge_bytes(arr, lat_ini=lat_ini, lon_ini_360=lon_ini_360, passo=passo)
+        buf.extend(msg)
+        linhas_idx.append(f"{num}:{offset}:d=2026122900:{desc}:ENS=+0")
+    return bytes(buf), ("\n".join(linhas_idx) + "\n").encode("utf-8")
+
+
+def test_utilitarios_de_indice_e_ciclos_open_data():
+    assert FONTES_ENSEMBLES_OPEN_DATA == (
+        "ncep_aigefs025",
+        "ncep_gefs025_cape",
+        "ecmwf_ifs025_ensemble_cape",
+        "ukmo_global_ensemble_20km",
+    )
+    agora = datetime(2026, 12, 29, 14, 30, tzinfo=UTC)
+    ciclos = gerar_ciclos_candidatos_utc(agora, horas_janela=18)
+    assert [c.strftime("%Y%m%d%H") for c in ciclos] == [
+        "2026122912",
+        "2026122906",
+        "2026122900",
+        "2026122818",
+    ]
+
+    idx_txt = "1:0:d=2026122900:UGRD:10 m above ground:6 hour fcst:ENS=+0\n2:100:d=2026122900:VGRD:10 m above ground:6 hour fcst:ENS=+0\n3:250:d=2026122900:APCP:surface:0-6 hour acc fcst:ENS=+0\n"
+    regs = parsear_idx_noaa(idx_txt)
+    assert [(r[1], r[2]) for r in regs] == [(0, 99), (100, 249), (250, None)]
+
+    assert coalescer_faixas_bytes([]) == []
+    assert coalescer_faixas_bytes([(0, 99), (100, 249), (500, None)]) == [(0, 249), (500, None)]
+    assert coalescer_faixas_bytes([(0, 99), (120, None), (200, 250)]) == [(0, 99), (120, None)]
+
+
+def test_coletar_aigefs_open_data_extrai_range_grib2_converte_unidades_e_respeita_ponteiro():
+    srv = ServidorHttpFake()
+    r2 = ClienteR2Fake()
+    agora = datetime(2026, 12, 29, 8, 0, tzinfo=UTC)
+    init_dt = datetime(2026, 12, 29, 0, 0, tzinfo=UTC)
+    init_ts = int(init_dt.timestamp())
+
+    # Grade 9x9 cobrindo lat -23..-19 (passo 0.5) e lon 315..319 (= -45..-41)
+    # Ponto público: -19.5, -43.5 (iy=7, ix=3); Calibração: -22.5, -43.0 (iy=1, ix=4)
+    for m_idx, mem in enumerate(("mem000", "mem001")):
+        for passo in (6, 12):
+            u = np.full((9, 9), 3.0 + m_idx, dtype=np.float64)
+            v = np.full((9, 9), 4.0 + m_idx, dtype=np.float64)
+            tmp_k = np.full((9, 9), 293.15 + m_idx * 2.0, dtype=np.float64)  # 20C e 22C
+            prmsl = np.full((9, 9), 101325.0, dtype=np.float64)
+            apcp = np.full((9, 9), 1.0 + m_idx * 9.0, dtype=np.float64)  # 1 mm e 10 mm
+            msgs = [
+                ("UGRD:10 m above ground:6 hour fcst", u),
+                ("VGRD:10 m above ground:6 hour fcst", v),
+                ("TMP:2 m above ground:6 hour fcst", tmp_k),
+                ("PRMSL:mean sea level:6 hour fcst", prmsl),
+            ]
+            # No passo 12 do mem001 omite APCP para exercitar variável opcional ausente no .idx
+            if not (passo == 12 and m_idx == 1):
+                msgs.append(("APCP:surface:0-6 hour acc fcst", apcp))
+            grib_bytes, idx_bytes = _montar_grib2_e_idx_noaa(msgs)
+            base_k = f"/EAGLE_ensemble/aigefs.20261229/00/{mem}/model/atmos/grib2/aigefs.t00z.sfc.f{passo:03d}.grib2"
+            srv.registrar(base_k, grib_bytes)
+            srv.registrar(f"{base_k}.idx", idx_bytes, "text/plain")
+
+    pub = [PontoProducao("publico", -19.5, -43.5)]
+    cal = [PontoProducao("calibracao", -22.5, -43.0)]
+
+    with srv:
+        # Sem rodada disponível quando janela não encontra sentinela
+        r_indisp = asyncio.run(
+            coletar_aigefs_open_data(
+                0,
+                pub,
+                cal,
+                r2,
+                url_base=srv.url_base,
+                membros=("mem000", "mem001"),
+                passos_horas=(6, 12),
+                passo_sentinela=12,
+                agora=datetime(2026, 12, 27, 0, 0, tzinfo=UTC),
+                atraso_retry_s=0.01,
+            )
+        )
+        assert r_indisp["status"] == "rodada_indisponivel"
+
+        # Sem pontos
+        r_sem_pts = asyncio.run(
+            coletar_aigefs_open_data(
+                0, [], [], r2, url_base=srv.url_base, membros=("mem000", "mem001"), passos_horas=(6, 12), passo_sentinela=12, agora=agora, atraso_retry_s=0.01
+            )
+        )
+        assert r_sem_pts["status"] == "sem_pontos"
+
+        # Já coletado -> idempotente
+        r_igual = asyncio.run(
+            coletar_aigefs_open_data(
+                init_ts,
+                pub,
+                cal,
+                r2,
+                url_base=srv.url_base,
+                membros=("mem000", "mem001"),
+                passos_horas=(6, 12),
+                passo_sentinela=12,
+                agora=agora,
+                atraso_retry_s=0.01,
+            )
+        )
+        assert r_igual["status"] == "sem_rodada_nova"
+
+        # Coleta real via HTTP Range (passo 18 retorna 404 -> tolerado)
+        r_ok = asyncio.run(
+            coletar_aigefs_open_data(
+                0,
+                pub,
+                cal,
+                r2,
+                url_base=srv.url_base,
+                membros=("mem000", "mem001"),
+                passos_horas=(6, 12, 18),
+                passo_sentinela=12,
+                agora=agora,
+                atraso_retry_s=0.01,
+            )
+        )
+
+    assert r_ok["status"] == "ok"
+    assert r_ok["init_ts"] == init_ts
+    assert len(r_ok["chaves"]) == 2
+    # Deve ter usado HTTP Range (pula PRMSL!)
+    assert any(rng is not None for _, _, rng in srv.requisicoes)
+
+    df_pub = pl.read_parquet(io.BytesIO(r2.baixar_objeto(r_ok["chaves"][0])))
+    assert df_pub.height == 2
+    assert abs(float(df_pub["chuva_mm"][0]) - 5.5) < 0.05
+    assert abs(float(df_pub["temp_c"][0]) - 21.0) < 0.05
+    # Vento: hypot(3,4)*3.6 = 18.0 km/h e hypot(4,5)*3.6 = 23.05 km/h -> média ~20.52
+    assert abs(float(df_pub["vento_kmh"][0]) - ((5.0 + float(np.hypot(4.0, 5.0))) * 3.6 / 2.0)) < 0.1
+    assert df_pub["chuva_membros_mm"][0].to_list() == [1.0, 10.0]
+
+
+def test_coletar_gefs_cape_open_data_extrai_cape_surface_via_range_e_trata_404_parcial():
+    srv = ServidorHttpFake()
+    r2 = ClienteR2Fake()
+    agora = datetime(2026, 12, 29, 15, 0, tzinfo=UTC)
+    init_ts = int(datetime(2026, 12, 29, 12, 0, tzinfo=UTC).timestamp())
+
+    for m_idx, mem in enumerate(("gec00", "gep01")):
+        for passo in (0, 3):
+            cape_arr = np.full((9, 9), 400.0 + m_idx * 800.0 + passo * 10.0, dtype=np.float64)
+            outro = np.full((9, 9), 10.0, dtype=np.float64)
+            msgs = [("TMP:2 m above ground:3 hour fcst", outro)]
+            # No passo 0 de gep01 omite CAPE:surface para testar índice sem a variável
+            if not (passo == 0 and m_idx == 1):
+                msgs.append(("CAPE:surface:3 hour fcst", cape_arr))
+            msgs.append(("CAPE:180-0 mb above ground:3 hour fcst", outro))
+            grib_b, idx_b = _montar_grib2_e_idx_noaa(msgs)
+            base_k = f"/gefs.20261229/12/atmos/pgrb2sp25/{mem}.t12z.pgrb2s.0p25.f{passo:03d}"
+            srv.registrar(base_k, grib_b)
+            srv.registrar(f"{base_k}.idx", idx_b, "text/plain")
+
+    pub = [PontoProducao("publico", -19.5, -43.5)]
+    with srv:
+        assert asyncio.run(
+            coletar_gefs_cape_open_data(
+                0, pub, [], r2, url_base=srv.url_base, membros=("gec00", "gep01"), passos_horas=(0, 3), passo_sentinela=3, agora=datetime(2026, 12, 27, 0, 0, tzinfo=UTC), atraso_retry_s=0.01
+            )
+        )["status"] == "rodada_indisponivel"
+        assert asyncio.run(
+            coletar_gefs_cape_open_data(
+                init_ts, pub, [], r2, url_base=srv.url_base, membros=("gec00", "gep01"), passos_horas=(0, 3), passo_sentinela=3, agora=agora, atraso_retry_s=0.01
+            )
+        )["status"] == "sem_rodada_nova"
+        assert asyncio.run(
+            coletar_gefs_cape_open_data(
+                0, [], [], r2, url_base=srv.url_base, membros=("gec00", "gep01"), passos_horas=(0, 3), passo_sentinela=3, agora=agora, atraso_retry_s=0.01
+            )
+        )["status"] == "sem_pontos"
+
+        # Passo 6 retorna 404 -> tolerado mantendo passos 0 e 3
+        r_ok = asyncio.run(
+            coletar_gefs_cape_open_data(
+                0,
+                pub,
+                [],
+                r2,
+                url_base=srv.url_base,
+                membros=("gec00", "gep01"),
+                passos_horas=(0, 3, 6),
+                passo_sentinela=3,
+                agora=agora,
+                atraso_retry_s=0.01,
+            )
+        )
+
+    assert r_ok["status"] == "ok"
+    df = pl.read_parquet(io.BytesIO(r2.baixar_objeto(r_ok["chaves"][0])))
+    assert df.height == 2
+    r3 = df.filter(pl.col("lead_hours") == 3)
+    # gec00 = 430, gep01 = 1230 -> média 830, max 1230, prob_500 = 0.5, prob_1000 = 0.5
+    assert abs(float(r3["cape_media"][0]) - 830.0) < 0.2
+    assert abs(float(r3["cape_max"][0]) - 1230.0) < 0.2
+    assert abs(float(r3["prob_cape_500"][0]) - 0.5) < 1e-4
+    assert abs(float(r3["prob_cape_1000"][0]) - 0.5) < 1e-4
+
+
+def test_coletar_ecmwf_cape_open_data_combina_oper_e_enfo_e_tolera_horizonte_curto():
+    srv = ServidorHttpFake()
+    r2 = ClienteR2Fake()
+    agora = datetime(2026, 12, 29, 9, 0, tzinfo=UTC)
+    init_ts = int(datetime(2026, 12, 29, 6, 0, tzinfo=UTC).timestamp())
+
+    # Registra passo 0 e passo 6 (passo 150 fica 404 para simular ciclo curto 06Z!)
+    for passo in (0, 6):
+        # enfo: 2 membros pf (1 e 2) + 1 mensagem irrelevante ("2t")
+        m_other = gerar_grib2_inpe_merge_bytes(np.full((9, 9), 295.0), lat_ini=-23.0, lon_ini_360=-45.0, passo=0.5)
+        m_pf1 = gerar_grib2_inpe_merge_bytes(np.full((9, 9), 600.0 + passo * 10.0), lat_ini=-23.0, lon_ini_360=-45.0, passo=0.5)
+        m_pf2 = gerar_grib2_inpe_merge_bytes(np.full((9, 9), 1200.0 + passo * 10.0), lat_ini=-23.0, lon_ini_360=-45.0, passo=0.5)
+        grib_enfo = m_other + m_pf1 + m_pf2
+        idx_enfo = "\n".join(
+            [
+                json.dumps({"param": "2t", "type": "pf", "number": "1", "_offset": 0, "_length": len(m_other)}),
+                json.dumps({"param": "mucape", "type": "pf", "number": "1", "_offset": len(m_other), "_length": len(m_pf1)}),
+                json.dumps({"param": "mucape", "type": "pf", "number": "2", "_offset": len(m_other) + len(m_pf1), "_length": len(m_pf2)}),
+            ]
+        ).encode("utf-8")
+        srv.registrar(f"/20261229/06z/ifs/0p25/enfo/20261229060000-{passo}h-enfo-ef.grib2", grib_enfo)
+        srv.registrar(f"/20261229/06z/ifs/0p25/enfo/20261229060000-{passo}h-enfo-ef.index", idx_enfo, "text/plain")
+
+        # oper: controle apenas no passo 6 (no passo 0 testa ausência opcional de oper)
+        if passo == 6:
+            m_cf = gerar_grib2_inpe_merge_bytes(np.full((9, 9), 300.0), lat_ini=-23.0, lon_ini_360=-45.0, passo=0.5)
+            idx_cf = json.dumps({"param": "mucape", "type": "fc", "_offset": 0, "_length": len(m_cf)}).encode("utf-8")
+            srv.registrar(f"/20261229/06z/ifs/0p25/oper/20261229060000-{passo}h-oper-fc.grib2", m_cf)
+            srv.registrar(f"/20261229/06z/ifs/0p25/oper/20261229060000-{passo}h-oper-fc.index", idx_cf, "text/plain")
+
+    pub = [PontoProducao("publico", -19.5, -43.5)]
+    with srv:
+        assert asyncio.run(
+            coletar_ecmwf_cape_open_data(
+                0, pub, [], r2, url_base=srv.url_base, passos_horas=(0, 6), passo_sentinela=6, agora=datetime(2026, 12, 27, 0, 0, tzinfo=UTC), atraso_retry_s=0.01
+            )
+        )["status"] == "rodada_indisponivel"
+        assert asyncio.run(
+            coletar_ecmwf_cape_open_data(
+                init_ts, pub, [], r2, url_base=srv.url_base, passos_horas=(0, 6), passo_sentinela=6, agora=agora, atraso_retry_s=0.01
+            )
+        )["status"] == "sem_rodada_nova"
+        assert asyncio.run(
+            coletar_ecmwf_cape_open_data(
+                0, [], [], r2, url_base=srv.url_base, passos_horas=(0, 6), passo_sentinela=6, agora=agora, atraso_retry_s=0.01
+            )
+        )["status"] == "sem_pontos"
+
+        r_ok = asyncio.run(
+            coletar_ecmwf_cape_open_data(
+                0,
+                pub,
+                [],
+                r2,
+                url_base=srv.url_base,
+                passos_horas=(0, 6, 150),
+                passo_sentinela=6,
+                agora=agora,
+                atraso_retry_s=0.01,
+            )
+        )
+
+    assert r_ok["status"] == "ok"
+    df = pl.read_parquet(io.BytesIO(r2.baixar_objeto(r_ok["chaves"][0])))
+    assert df.height == 2
+    r6 = df.filter(pl.col("lead_hours") == 6)
+    # No passo 6: oper=300, pf1=660, pf2=1260 -> média = 740, max = 1260, prob_500 = 2/3, prob_1000 = 1/3
+    assert abs(float(r6["cape_media"][0]) - 740.0) < 0.2
+    assert abs(float(r6["cape_max"][0]) - 1260.0) < 0.2
+    assert abs(float(r6["prob_cape_500"][0]) - (2.0 / 3.0)) < 1e-3
+    assert abs(float(r6["prob_cape_1000"][0]) - (1.0 / 3.0)) < 1e-3
+
+
+def test_coletar_ukmo_mogreps_open_data_converte_unidades_e_unifica_cadencia_1h_e_3h():
+    srv = ServidorHttpFake()
+    r2 = ClienteR2Fake()
+    agora = datetime(2026, 12, 29, 8, 0, tzinfo=UTC)
+    init_dt = datetime(2026, 12, 29, 0, 0, tzinfo=UTC)
+    init_ts = int(init_dt.timestamp())
+
+    lats = np.array([-23.0, -22.5, -19.5], dtype=np.float32)
+    lons = np.array([-44.0, -43.5, -43.0], dtype=np.float32)
+
+    def _reg_ukmo(passo_h: int, sufixo: str, nome_ds: str, vals_m: list[float]) -> None:
+        val_dt = init_dt + timedelta(hours=passo_h)
+        arr = np.stack([np.full((3, 3), v, dtype=np.float32) for v in vals_m], axis=0)
+        nc = gerar_netcdf_mogreps_bytes(nome_ds, arr, lats, lons)
+        chave = (
+            f"/global-ensemble/2026/12/29/T0000Z/"
+            f"{val_dt.strftime('%Y%m%dT%H%MZ')}-PT{passo_h:04d}H00M-{sufixo}"
+        )
+        srv.registrar(chave, nc)
+
+    # Passo 1h (só precipitação PT01H: 0.002 m = 2.0 mm e 0.012 m = 12.0 mm)
+    _reg_ukmo(1, "precipitation_accumulation-PT01H.nc", "lwe_thickness_of_precipitation_amount", [0.002, 0.012])
+    # Passo 3h (precipitação PT01H + todos os 4 campos de estado)
+    _reg_ukmo(3, "precipitation_accumulation-PT01H.nc", "lwe_thickness_of_precipitation_amount", [0.0, 0.004])
+    _reg_ukmo(3, "temperature_at_screen_level.nc", "air_temperature", [293.15, 297.15])  # 20C e 24C
+    _reg_ukmo(3, "relative_humidity_at_screen_level.nc", "relative_humidity", [0.60, 0.80])  # 60% e 80%
+    _reg_ukmo(3, "wind_speed_at_10m.nc", "wind_speed", [5.0, 10.0])  # 18 km/h e 36 km/h
+    _reg_ukmo(3, "CAPE_surface.nc", "atmosphere_convective_available_potential_energy_wrt_surface", [600.0, 1400.0])
+    # Passo 135h (precipitação PT03H: 0.005 m = 5.0 mm)
+    _reg_ukmo(135, "precipitation_accumulation-PT03H.nc", "lwe_thickness_of_precipitation_amount", [0.005, 0.005])
+
+    pub = [PontoProducao("publico", -19.5, -43.5)]
+    cal = [PontoProducao("calibracao", -22.5, -43.0)]
+
+    with srv:
+        assert asyncio.run(
+            coletar_ukmo_mogreps_open_data(
+                0, pub, cal, r2, url_base=srv.url_base, passos_precip_1h=(1, 3), passos_precip_3h=(135,), passos_estado=(3,), passo_sentinela=3, agora=datetime(2026, 12, 27, 0, 0, tzinfo=UTC), atraso_retry_s=0.01
+            )
+        )["status"] == "rodada_indisponivel"
+        assert asyncio.run(
+            coletar_ukmo_mogreps_open_data(
+                init_ts, pub, cal, r2, url_base=srv.url_base, passos_precip_1h=(1, 3), passos_precip_3h=(135,), passos_estado=(3,), passo_sentinela=3, agora=agora, atraso_retry_s=0.01
+            )
+        )["status"] == "sem_rodada_nova"
+        assert asyncio.run(
+            coletar_ukmo_mogreps_open_data(
+                0, [], [], r2, url_base=srv.url_base, passos_precip_1h=(1, 3), passos_precip_3h=(135,), passos_estado=(3,), passo_sentinela=3, agora=agora, atraso_retry_s=0.01
+            )
+        )["status"] == "sem_pontos"
+
+        r_ok = asyncio.run(
+            coletar_ukmo_mogreps_open_data(
+                0,
+                pub,
+                cal,
+                r2,
+                url_base=srv.url_base,
+                passos_precip_1h=(1, 3),
+                passos_precip_3h=(135,),
+                passos_estado=(0, 3),  # passo 0 retorna 404 -> tolerado
+                passo_sentinela=3,
+                agora=agora,
+                atraso_retry_s=0.01,
+            )
+        )
+
+    assert r_ok["status"] == "ok"
+    assert len(r_ok["chaves"]) == 2
+    df = pl.read_parquet(io.BytesIO(r2.baixar_objeto(r_ok["chaves"][0])))
+    assert df["lead_hours"].to_list() == [1, 3, 135]
+
+    r1 = df.filter(pl.col("lead_hours") == 1)
+    assert abs(float(r1["chuva_mm"][0]) - 7.0) < 0.05
+    assert r1["chuva_membros_mm"][0].to_list() == [2.0, 12.0]
+    assert np.isnan(float(r1["temp_c"][0]))
+
+    r3 = df.filter(pl.col("lead_hours") == 3)
+    assert abs(float(r3["temp_c"][0]) - 22.0) < 0.05
+    assert abs(float(r3["umidade_relativa_pct"][0]) - 70.0) < 0.05
+    assert abs(float(r3["vento_kmh"][0]) - 27.0) < 0.05
+    assert abs(float(r3["cape_media"][0]) - 1000.0) < 0.1
+    assert abs(float(r3["prob_cape_500"][0]) - 1.0) < 1e-4
+    assert abs(float(r3["prob_cape_1000"][0]) - 0.5) < 1e-4
+
+    r135 = df.filter(pl.col("lead_hours") == 135)
+    assert abs(float(r135["chuva_mm"][0]) - 5.0) < 0.05
+
+
+def test_despachante_coletar_fonte_ensemble_open_data_roteia_fontes_e_rejeita_desconhecida():
+    srv = ServidorHttpFake()
+    r2 = ClienteR2Fake()
+    pub = [PontoProducao("publico", -19.5, -43.5)]
+    agora = datetime(2026, 12, 29, 8, 0, tzinfo=UTC)
+    with srv:
+        for fid in FONTES_ENSEMBLES_OPEN_DATA:
+            res = asyncio.run(
+                coletar_fonte_ensemble_open_data(
+                    fid,
+                    0,
+                    pub,
+                    [],
+                    r2,
+                    url_aigefs_s3=srv.url_base,
+                    url_gefs_s3=srv.url_base,
+                    url_ecmwf_gcs=srv.url_base,
+                    url_ukmo_mogreps_s3=srv.url_base,
+                    agora=agora,
+                    atraso_retry_s=0.01,
+                )
+            )
+            assert res == {"fonte_id": fid, "status": "rodada_indisponivel"}
+
+    with pytest.raises(ValueError, match="Fonte ensemble Open Data desconhecida"):
+        asyncio.run(coletar_fonte_ensemble_open_data("modelo_inexistente", 0, [], [], r2))

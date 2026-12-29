@@ -8,8 +8,10 @@ Coleta e grava diretamente em Parquet (`zstd`) sob `v2/...` no Cloudflare R2 pri
 (`arquivar-datalake-google-drive.yml` do `aresta_backend`):
 - `s3://openmeteo/data/` (`$0,00`, zero 429): 14 determinísticos + convectivos + 8 probabilidades
   de ensemble + `AIGEFS`/`HGEFS` média e spread;
-- `ensemble-api` (via proxy `vm-servicos` em micro-lotes espaçados): 5 ensembles sem membros no S3
-  + `CAPE` membro a membro (IFS/GEFS), guardando membros brutos de precipitação + quantis;
+- `ensemble-api` (via proxy `vm-servicos` em micro-lotes espaçados): apenas os 2 ensembles sem
+  membros individuais em Open Data (`dwd_icon_global_eps` 40 m. e `cmc_gem_geps` 21 m.);
+- Ensembles diretos Open Data (`$0,00`, zero 429): NOAA AIGEFS (31 m.), NOAA GEFS CAPE (31 m.),
+  ECMWF IFS-ENS MUCAPE (51 m. no GCS) e Met Office MOGREPS-G (18 m. NetCDF4);
 - Dynamical.org Icechunk (`$0,00`, zero 429): `ecmwf_ifs_ens` (51 m.), `ecmwf_aifs_ens` (51 m. IA),
   `noaa_gefs` (31 m.) + `NASA GPM IMERG Late` (30 min);
 - Observações de alta resolução: `NOAA GOES-19 GLM` (raios reais) e `CPTEC/INPE MERGE` (chuva 1 h);
@@ -62,6 +64,14 @@ from aresta_pipelines.producao.coletor_ensemble_api import (
     DefinicaoEnsembleApi,
     coletar_modelo_ensemble_api,
 )
+from aresta_pipelines.producao.coletor_ensembles_open_data import (
+    FONTES_ENSEMBLES_OPEN_DATA,
+    URL_AIGEFS_S3_PADRAO,
+    URL_ECMWF_GCS_PADRAO,
+    URL_GEFS_S3_PADRAO,
+    URL_UKMO_MOGREPS_S3_PADRAO,
+    coletar_fonte_ensemble_open_data,
+)
 from aresta_pipelines.producao.coletor_open_meteo_data_s3 import (
     FONTES_OPEN_METEO_DATA_S3,
     DefinicaoFonteDataS3,
@@ -106,12 +116,18 @@ class ConfiguracaoExecucaoProducao:
     cf_access_client_secret_ensemble_proxy: str | None = None
     url_goes19_s3: str = URL_GOES19_S3
     url_inpe_merge: str = URL_INPE_MERGE_HOURLY
+    url_aigefs_s3: str = URL_AIGEFS_S3_PADRAO
+    url_gefs_s3: str = URL_GEFS_S3_PADRAO
+    url_ecmwf_gcs: str = URL_ECMWF_GCS_PADRAO
+    url_ukmo_mogreps_s3: str = URL_UKMO_MOGREPS_S3_PADRAO
     dsn_sentry: str | None = None
     fontes_open_meteo_s3: tuple[DefinicaoFonteDataS3, ...] = FONTES_OPEN_METEO_DATA_S3
     fontes_ensemble_api: tuple[DefinicaoEnsembleApi, ...] = MODELOS_ENSEMBLE_API
+    fontes_ensembles_open_data: tuple[str, ...] = FONTES_ENSEMBLES_OPEN_DATA
     fontes_dynamical_ensembles: tuple[str, ...] = FONTES_ENSEMBLE_DYNAMICAL
     incluir_open_meteo_s3: bool = True
     incluir_ensemble_api: bool = True
+    incluir_ensembles_open_data: bool = True
     incluir_dynamical_ensembles: bool = True
     incluir_goes19_glm: bool = True
     incluir_inpe_merge: bool = True
@@ -444,6 +460,7 @@ async def executar_ciclo_producao(cfg: ConfiguracaoExecucaoProducao) -> dict[str
         "versao_schema": 1,
         "ponteiros_om_s3": {},
         "ponteiros_ensemble_api": {},
+        "ponteiros_ensembles_open_data": {},
         "ponteiros_dynamical": {},
         "ultimo_arquivo_glm": "",
         "ultimo_ts_inpe_merge": 0,
@@ -453,7 +470,10 @@ async def executar_ciclo_producao(cfg: ConfiguracaoExecucaoProducao) -> dict[str
     resumo: dict[str, object] = {"executado_em": agora.isoformat(), "erros": []}
 
     precisa_pontos = (
-        cfg.incluir_open_meteo_s3 or cfg.incluir_ensemble_api or cfg.incluir_dynamical_ensembles
+        cfg.incluir_open_meteo_s3
+        or cfg.incluir_ensemble_api
+        or cfg.incluir_ensembles_open_data
+        or cfg.incluir_dynamical_ensembles
     )
     pontos_pub: list[PontoProducao] = []
     pontos_cal: list[PontoProducao] = []
@@ -519,6 +539,32 @@ async def executar_ciclo_producao(cfg: ConfiguracaoExecucaoProducao) -> dict[str
             except Exception as exc:
                 _registrar_erro(f"ensemble_api:{spec_e.fonte_id}", exc)
         resumo["ensemble_api_publicados"] = publicados_ens
+
+    # 2b. Ensembles diretos em buckets públicos Open Data (AWS + ECMWF GCS)
+    if cfg.incluir_ensembles_open_data:
+        pont_od: dict[str, int] = estado.setdefault("ponteiros_ensembles_open_data", {})  # type: ignore[assignment]
+        publicados_od: list[str] = []
+        for fid_od in cfg.fontes_ensembles_open_data:
+            try:
+                r_od = await coletar_fonte_ensemble_open_data(
+                    fonte_id=fid_od,
+                    ultimo_init_ts=int(pont_od.get(fid_od, 0)),
+                    pontos_publicos=pontos_pub,
+                    pontos_calibracao=pontos_cal,
+                    cliente_r2=cfg.cliente_r2,
+                    url_aigefs_s3=cfg.url_aigefs_s3,
+                    url_gefs_s3=cfg.url_gefs_s3,
+                    url_ecmwf_gcs=cfg.url_ecmwf_gcs,
+                    url_ukmo_mogreps_s3=cfg.url_ukmo_mogreps_s3,
+                    agora=agora,
+                    atraso_retry_s=cfg.atraso_retry_s,
+                )
+                if r_od["status"] == "ok":
+                    pont_od[fid_od] = int(r_od["init_ts"])  # type: ignore[arg-type]
+                    publicados_od.append(fid_od)
+            except Exception as exc:
+                _registrar_erro(f"open_data_ensemble:{fid_od}", exc)
+        resumo["ensembles_open_data_publicados"] = publicados_od
 
     # 3. Ensembles Dynamical.org (IFS-ENS 51, AIFS-ENS 51, GEFS 31)
     if cfg.incluir_dynamical_ensembles:

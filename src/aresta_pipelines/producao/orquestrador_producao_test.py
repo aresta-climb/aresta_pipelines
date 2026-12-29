@@ -153,6 +153,14 @@ def test_executar_ciclo_producao_completo_e_idempotente_com_append_tar_chirps(tm
         ),
     )
 
+    # ECMWF GCS MUCAPE (passo 144h sentinela disponível no ciclo 12Z)
+    m_ec = gerar_grib2_inpe_merge_bytes(
+        np.full((9, 9), 700.0, dtype=np.float64), lat_ini=-23.0, lon_ini_360=-45.0, passo=0.5
+    )
+    idx_ec = json.dumps({"param": "mucape", "type": "pf", "number": "1", "_offset": 0, "_length": len(m_ec)}).encode("utf-8")
+    srv.registrar("/20261228/12z/ifs/0p25/enfo/20261228120000-144h-enfo-ef.grib2", m_ec)
+    srv.registrar("/20261228/12z/ifs/0p25/enfo/20261228120000-144h-enfo-ef.index", idx_ec, "text/plain")
+
     # Prepara dia 2026-12-23 já selado no Google Drive para exercitar append no .tar do CHIRPS!
     dia_ch = date(2026, 12, 23)
     tar_prev = anexar_entrada_tar_ustar(None, "v2/observacoes/pardig/ano=2026/mes=12/dia=23/p.json.gz", b"p")
@@ -198,8 +206,13 @@ def test_executar_ciclo_producao_completo_e_idempotente_com_append_tar_chirps(tm
             cf_access_client_secret_ensemble_proxy="csec_orq",
             url_goes19_s3=f"{srv.url_base}/glm",
             url_inpe_merge=f"{srv.url_base}/merge",
+            url_aigefs_s3=srv.url_base,
+            url_gefs_s3=srv.url_base,
+            url_ecmwf_gcs=srv.url_base,
+            url_ukmo_mogreps_s3=srv.url_base,
             fontes_open_meteo_s3=(DefinicaoFonteDataS3("m_s3", "regular_wgs84", ("temperature_2m",), 45.0),),
             fontes_ensemble_api=(DefinicaoEnsembleApi("m_ens", "gem_global", "m_ens_meta", ("precipitation",), 0.5, 361, 720),),
+            fontes_ensembles_open_data=("ecmwf_ifs025_ensemble_cape",),
             fontes_dynamical_ensembles=("ecmwf_ifs_ens",),
             incluir_chirps_prelim=True,
             pausa_ensemble_api_s=0.0,
@@ -214,6 +227,7 @@ def test_executar_ciclo_producao_completo_e_idempotente_com_append_tar_chirps(tm
             url_indice_picos=f"{srv.url_base}/v4/indice.binarypb",
             incluir_open_meteo_s3=False,
             incluir_ensemble_api=False,
+            incluir_ensembles_open_data=False,
             incluir_dynamical_ensembles=True,
             incluir_goes19_glm=False,
             incluir_inpe_merge=False,
@@ -233,6 +247,7 @@ def test_executar_ciclo_producao_completo_e_idempotente_com_append_tar_chirps(tm
     assert res1["erros"] == []
     assert res1["open_meteo_s3_publicados"] == ["m_s3"]
     assert res1["ensemble_api_publicados"] == ["m_ens"]
+    assert res1["ensembles_open_data_publicados"] == ["ecmwf_ifs025_ensemble_cape"]
     assert res1["dynamical_ensembles_chaves"] == {"ecmwf_ifs_ens": 2}
     assert res1["goes19_glm_chaves"] == 1
     assert res1["inpe_merge_chaves"] == 1
@@ -241,6 +256,7 @@ def test_executar_ciclo_producao_completo_e_idempotente_com_append_tar_chirps(tm
 
     assert res2["open_meteo_s3_publicados"] == []
     assert res2["ensemble_api_publicados"] == []
+    assert res2["ensembles_open_data_publicados"] == []
     assert res2["dynamical_ensembles_chaves"] == {"ecmwf_ifs_ens": 0}
     assert res2["goes19_glm_chaves"] == 0
     assert res2["inpe_merge_chaves"] == 0
@@ -303,6 +319,7 @@ def test_executar_ciclo_producao_isola_falhas_por_fonte_e_trata_glm_vazio_e_sem_
             url_inpe_merge=f"{srv.url_base}/merge",
             fontes_open_meteo_s3=(DefinicaoFonteDataS3("m_err", "regular_wgs84", ("temperature_2m",), 1.0),),
             fontes_ensemble_api=(DefinicaoEnsembleApi("e_err", "gem_global", "e_err", ("cape",), 0.5, 361, 720),),
+            fontes_ensembles_open_data=("fonte_invalida_od",),
             fontes_dynamical_ensembles=("ecmwf_ifs_ens",),
             incluir_chirps_prelim=True,
             atraso_retry_s=0.001,
@@ -319,6 +336,7 @@ def test_executar_ciclo_producao_isola_falhas_por_fonte_e_trata_glm_vazio_e_sem_
             url_goes19_s3=f"{srv.url_base}/glm",
             incluir_open_meteo_s3=False,
             incluir_ensemble_api=False,
+            incluir_ensembles_open_data=False,
             incluir_dynamical_ensembles=True,
             incluir_goes19_glm=True,
             incluir_inpe_merge=False,
@@ -336,6 +354,7 @@ def test_executar_ciclo_producao_isola_falhas_por_fonte_e_trata_glm_vazio_e_sem_
             cliente_r2=r2,
             incluir_open_meteo_s3=False,
             incluir_ensemble_api=False,
+            incluir_ensembles_open_data=False,
             incluir_dynamical_ensembles=False,
             incluir_goes19_glm=False,
             incluir_inpe_merge=False,
@@ -348,7 +367,14 @@ def test_executar_ciclo_producao_isola_falhas_por_fonte_e_trata_glm_vazio_e_sem_
     assert res["goes19_glm_chaves"] == 0
     assert res["dynamical_ensembles_chaves"] == {"ecmwf_ifs_ens": 0}
     ctxs = {e["contexto"] for e in res["erros"]}
-    assert {"open_meteo_s3:m_err", "ensemble_api:e_err", "inpe_merge", "imerg_late", "chirps_prelim"} <= ctxs
+    assert {
+        "open_meteo_s3:m_err",
+        "ensemble_api:e_err",
+        "open_data_ensemble:fonte_invalida_od",
+        "inpe_merge",
+        "imerg_late",
+        "chirps_prelim",
+    } <= ctxs
     ctxs2 = {e["contexto"] for e in res2["erros"]}
     assert {"dynamical:ecmwf_ifs_ens", "goes19_glm"} <= ctxs2
     assert res3["erros"] == []
@@ -376,6 +402,7 @@ def test_inpe_merge_lookback_inicial_12h_captura_quadros_com_atraso_de_publicaca
             url_inpe_merge=f"{srv.url_base}/merge",
             incluir_open_meteo_s3=False,
             incluir_ensemble_api=False,
+            incluir_ensembles_open_data=False,
             incluir_dynamical_ensembles=False,
             incluir_goes19_glm=False,
             incluir_inpe_merge=True,

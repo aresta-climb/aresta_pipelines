@@ -3,10 +3,12 @@
 
 """Coletor de ensembles via `ensemble-api.open-meteo.com` (roteado pelo proxy da `vm-servicos`).
 
-Atua exclusivamente como complemento para os 5 ensembles cujos membros individuais não estão
+Atua exclusivamente como complemento para os 4 ensembles cujos membros individuais não estão
 disponíveis no S3 público nem na Dynamical.org (`icon_global` 40 m., `gem_global` 21 m.,
-`ukmo_global_ensemble_20km` 18 m., `google_weathernext2_ensemble` 64 m., `ncep_aigefs025` 31 m.)
+`ukmo_global_ensemble_20km` 18 m., `ncep_aigefs025` 31 m.)
 e para o `CAPE` membro a membro dos ensembles físicos (`ecmwf_ifs025`, `gfs025`).
+(`google_weathernext2_ensemble` foi removido por ser superado pelo WeatherNext 3 `0,1°` já coletado
+via BigQuery no `aresta_backend`.)
 
 Só dispara quando o `static/meta.json` correspondente no S3 indicar uma rodada nova, faz
 micro-lotes espaçados para evitar `HTTP 429` e grava membros brutos de precipitação (arredondados
@@ -97,16 +99,6 @@ MODELOS_ENSEMBLE_API: tuple[DefinicaoEnsembleApi, ...] = (
         ny_grade=901,
         nx_grade=1800,
         n_membros=18,
-    ),
-    DefinicaoEnsembleApi(
-        fonte_id="google_weathernext2_ensemble",
-        modelo_api="google_weathernext2_ensemble",
-        s3_meta_id="google_weathernext2_ensemble",
-        variaveis=("precipitation", "temperature_2m", "wind_speed_10m"),
-        passo_graus=0.25,
-        ny_grade=721,
-        nx_grade=1440,
-        n_membros=64,
     ),
     DefinicaoEnsembleApi(
         fonte_id="ncep_aigefs025",

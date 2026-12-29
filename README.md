@@ -95,7 +95,7 @@ O módulo `src/aresta_pipelines/producao/` alimenta continuamente o bucket priva
 
 - [`.github/workflows/coletar-datalake-estendido.yml`](.github/workflows/coletar-datalake-estendido.yml) (`*/30` min):
   - **`s3://openmeteo/data/`** (`$0,00`, zero 429): 14 determinísticos ativos + índices convectivos (`CAPE`/`CIN`/`LI`/`weather_code`) + `precipitation_probability` de 8 ensembles + média/spread completos de `AIGEFS`/`HGEFS`;
-  - **`ensemble-api`** (via proxy `open-meteo-proxy.arestaclimb.com/v1/ensemble` em micro-lotes espaçados): 5 ensembles sem membros no S3 (`icon_global`, `gem_global`, `ukmo_global_ensemble_20km`, `google_weathernext2_ensemble`, `ncep_aigefs025`) + `CAPE` por membro (`ecmwf_ifs025`, `gfs025`), salvando membros brutos de chuva + quantis;
+  - **`ensemble-api`** (via proxy `open-meteo-proxy.arestaclimb.com/v1/ensemble` em micro-lotes espaçados): 4 ensembles sem membros no S3 (`icon_global`, `gem_global`, `ukmo_global_ensemble_20km`, `ncep_aigefs025`) + `CAPE` por membro (`ecmwf_ifs025`, `gfs025`), salvando membros brutos de chuva + quantis;
   - **Dynamical.org Icechunk** (`$0,00`): `ecmwf_ifs_ens` (51 m.), `ecmwf_aifs_ens` (51 m. IA), `noaa_gefs` (31 m.) e `NASA GPM IMERG Late` (30 min);
   - **Observações em grade:** `NOAA GOES-19 GLM` (raios reais) e `CPTEC/INPE MERGE` (chuva horária via `gribberish`).
 - [`.github/workflows/sincronizar-chirps-datalake.yml`](.github/workflows/sincronizar-chirps-datalake.yml) (`08:00 UTC` diário): sincroniza o **UCSB CHIRPS Preliminary** gravando no R2 se o dia ainda estiver aberto (`< D-2`) ou realizando **append POSIX `ustar`** no `observacoes_AAAA-MM-DD.tar` no Google Drive com atualização atômica de `indice_AAAA-MM-DD.json` (Drive + R2).

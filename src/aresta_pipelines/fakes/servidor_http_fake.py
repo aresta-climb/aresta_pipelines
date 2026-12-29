@@ -298,6 +298,7 @@ class ServidorHttpFake:
         self._rotas: dict[str, tuple[bytes, str]] = {}
         self._falhas_fila: dict[str, list[int]] = {}
         self._requisicoes: list[tuple[str, str, str | None]] = []
+        self._cabecalhos_requisicoes: list[tuple[str, dict[str, str]]] = []
         self._servidor: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
 
@@ -313,6 +314,11 @@ class ServidorHttpFake:
     def requisicoes(self) -> list[tuple[str, str, str | None]]:
         """Histórico imutável de `(metodo, path, range_header)` recebidos pelo servidor."""
         return list(self._requisicoes)
+
+    @property
+    def cabecalhos_requisicoes(self) -> list[tuple[str, dict[str, str]]]:
+        """Histórico imutável de `(path, cabecalhos_minusculos)` recebidos pelo servidor."""
+        return list(self._cabecalhos_requisicoes)
 
     @property
     def url_base(self) -> str:
@@ -336,6 +342,9 @@ class ServidorHttpFake:
                 chave = self.path
                 chave_dec = unquote(self.path)
                 dono._requisicoes.append((self.command, chave, rng))
+                dono._cabecalhos_requisicoes.append(
+                    (chave, {k.lower(): v for k, v in self.headers.items()})
+                )
 
                 fila = dono._falhas_fila.get(chave) or dono._falhas_fila.get(chave_dec)
                 if fila:

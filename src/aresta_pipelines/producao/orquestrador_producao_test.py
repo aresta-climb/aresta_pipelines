@@ -190,10 +190,12 @@ def test_executar_ciclo_producao_completo_e_idempotente_com_append_tar_chirps(tm
             pasta_raiz_drive_id="raiz",
             url_indice_picos=f"{srv.url_base}/v4/indice.binarypb",
             supabase_url=srv.url_base,
-            supabase_service_role_key="srv_key",
+            supabase_secret_key="sb_secret_orq_teste",
             url_openmeteo_s3=srv.url_base,
             url_ensemble_api=f"{srv.url_base}/v1/ensemble",
             token_ensemble_proxy="tok_vm",
+            cf_access_client_id_ensemble_proxy="cid_orq",
+            cf_access_client_secret_ensemble_proxy="csec_orq",
             url_goes19_s3=f"{srv.url_base}/glm",
             url_inpe_merge=f"{srv.url_base}/merge",
             fontes_open_meteo_s3=(DefinicaoFonteDataS3("m_s3", "regular_wgs84", ("temperature_2m",), 45.0),),
@@ -245,6 +247,24 @@ def test_executar_ciclo_producao_completo_e_idempotente_com_append_tar_chirps(tm
     assert res2["imerg_late_dias"] == 0
     assert res2["chirps_prelim"] == []
     assert ler_json_r2(r2, CHAVE_ESTADO_COLETA_ESTENDIDA) is not None
+
+    hdrs_sb = [
+        hdrs
+        for path, hdrs in srv.cabecalhos_requisicoes
+        if path.startswith("/rest/v1/pontos_calibracao_privados")
+    ]
+    assert hdrs_sb
+    assert hdrs_sb[0].get("apikey") == "sb_secret_orq_teste"
+    assert "authorization" not in hdrs_sb[0]
+
+    hdrs_proxy = [
+        hdrs for path, hdrs in srv.cabecalhos_requisicoes if path.startswith("/v1/ensemble")
+    ]
+    assert hdrs_proxy
+    for h in hdrs_proxy:
+        assert h.get("authorization") == "Bearer tok_vm"
+        assert h.get("cf-access-client-id") == "cid_orq"
+        assert h.get("cf-access-client-secret") == "csec_orq"
 
 
 def test_executar_ciclo_producao_isola_falhas_por_fonte_e_trata_glm_vazio_e_sem_pontos(tmp_path: Path):

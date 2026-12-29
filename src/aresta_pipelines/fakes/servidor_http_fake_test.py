@@ -44,7 +44,7 @@ def test_servidor_http_fake_suporta_get_head_range_sufixo_404_e_falhas_programad
             assert r_head.status_code == 200
             assert r_head.headers["content-length"] == "16"
 
-            r_full = cli.get(f"{srv.url_base}/arquivo.bin")
+            r_full = cli.get(f"{srv.url_base}/arquivo.bin", headers={"X-Teste-Header": "valor-ok"})
             assert r_full.status_code == 200
             assert r_full.content == b"0123456789abcdef"
 
@@ -64,6 +64,11 @@ def test_servidor_http_fake_suporta_get_head_range_sufixo_404_e_falhas_programad
             assert r_404.status_code == 404
 
     assert len(srv.requisicoes) == 7
+    assert len(srv.cabecalhos_requisicoes) == 7
+    assert any(
+        path == "/arquivo.bin" and hdrs.get("x-teste-header") == "valor-ok"
+        for path, hdrs in srv.cabecalhos_requisicoes
+    )
 
 
 def test_geradores_de_fixtures_binarias_reais_produzem_formatos_validos(tmp_path):

@@ -6,8 +6,10 @@
 Regra inegociável de privacidade (`AGENTS.md` / PEA-0040):
 - Picos públicos vêm exclusivamente de `https://serving.arestaclimb.com/v4/indice.binarypb`.
 - Pontos privados (`public.pontos_calibracao_privados`, sob RLS) são carregados em memória
-  via `SUPABASE_SERVICE_ROLE_KEY` apenas em runtime, nunca versionados, nunca logados e gravados
-  exclusivamente sob `v2/calibracao/...` sem duplicar células já cobertas por picos públicos.
+  via chave secreta moderna `SUPABASE_SECRET_KEY` (`sb_secret_*`, enviada apenas no header
+  `apikey` conforme o contrato PostgREST/Envoy do Supabase) apenas em runtime, nunca versionados,
+  nunca logados e gravados exclusivamente sob `v2/calibracao/...` sem duplicar células já cobertas
+  por picos públicos.
 """
 
 from __future__ import annotations
@@ -59,12 +61,12 @@ def carregar_picos_publicos_http(
 
 def carregar_pontos_calibracao_supabase(
     supabase_url: str | None,
-    service_role_key: str | None,
+    supabase_secret_key: str | None,
     timeout_s: float = 30.0,
 ) -> list[PontoProducao]:
-    """Lê `public.pontos_calibracao_privados` ativos via PostgREST sem carregar rótulos sensíveis."""
+    """Lê `public.pontos_calibracao_privados` ativos via PostgREST usando `SUPABASE_SECRET_KEY` (`apikey`)."""
     url_base = (supabase_url or "").strip().rstrip("/")
-    chave = (service_role_key or "").strip()
+    chave = (supabase_secret_key or "").strip()
     if not url_base or not chave:
         return []
 
@@ -75,7 +77,7 @@ def carregar_pontos_calibracao_supabase(
     with httpx.Client(timeout=timeout_s) as cli:
         resp = cli.get(
             url,
-            headers={"apikey": chave, "Authorization": f"Bearer {chave}"},
+            headers={"apikey": chave},
         )
         resp.raise_for_status()
         linhas = resp.json()

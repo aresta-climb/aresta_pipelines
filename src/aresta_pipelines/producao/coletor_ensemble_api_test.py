@@ -11,6 +11,7 @@ import json
 from datetime import UTC, datetime
 
 import polars as pl
+import pytest
 
 from aresta_pipelines.fakes.cliente_r2_fake import ClienteR2Fake
 from aresta_pipelines.fakes.servidor_http_fake import ServidorHttpFake
@@ -120,6 +121,8 @@ def test_coletar_modelo_ensemble_api_gera_membros_brutos_quantis_cape_e_respeita
                 r2,
                 url_ensemble_api=f"{srv.url_base}/v1/ensemble",
                 token_proxy="tok_proxy_teste",
+                cf_access_client_id="cid_zt_teste",
+                cf_access_client_secret="csec_zt_teste",
                 url_base_s3=srv.url_base,
                 tamanho_lote=1,
                 pausa_entre_lotes_s=0.001,
@@ -167,3 +170,44 @@ def test_coletar_modelo_ensemble_api_gera_membros_brutos_quantis_cape_e_respeita
     assert abs(float(r3["prob_cape_500"][0]) - 1.0) < 1e-4
     assert abs(float(r3["prob_cape_1000"][0]) - 0.5) < 1e-4
     assert r3["chuva_membros_mm"][0].to_list() == [0.5, 5.0, 12.0]
+
+    hdrs_ensemble = [
+        hdrs
+        for path, hdrs in srv.cabecalhos_requisicoes
+        if path.startswith("/v1/ensemble") and hdrs.get("authorization") == "Bearer tok_proxy_teste"
+    ]
+    assert len(hdrs_ensemble) == 3
+    for h in hdrs_ensemble:
+        assert h.get("cf-access-client-id") == "cid_zt_teste"
+        assert h.get("cf-access-client-secret") == "csec_zt_teste"
+
+    hdrs_meta = [
+        hdrs
+        for path, hdrs in srv.cabecalhos_requisicoes
+        if path.startswith("/data/cmc_gem_geps/static/meta.json")
+    ]
+    assert hdrs_meta
+    for h in hdrs_meta:
+        assert "authorization" not in h
+        assert "cf-access-client-id" not in h
+        assert "cf-access-client-secret" not in h
+
+
+def test_coletar_modelo_ensemble_api_falha_rapido_com_credencial_zero_trust_incompleta():
+    r2 = ClienteR2Fake()
+    spec = DefinicaoEnsembleApi("cmc_gem_geps", "gem_global", "cmc_gem_geps", ("cape",), 0.5, 361, 720)
+    pub = [PontoProducao("publico", -19.5, -43.5)]
+
+    with pytest.raises(ValueError, match="CF-Access"):
+        asyncio.run(
+            coletar_modelo_ensemble_api(
+                spec, 0, pub, [], r2, cf_access_client_id="apenas_id", cf_access_client_secret=None
+            )
+        )
+
+    with pytest.raises(ValueError, match="CF-Access"):
+        asyncio.run(
+            coletar_modelo_ensemble_api(
+                spec, 0, pub, [], r2, cf_access_client_id=None, cf_access_client_secret="apenas_secret"
+            )
+        )

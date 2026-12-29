@@ -39,8 +39,17 @@ def test_carregar_picos_e_pontos_calibracao_mantem_isolamento_de_celulas():
 
     with srv:
         pubs = carregar_picos_publicos_http(f"{srv.url_base}/v4/indice.binarypb")
-        cals = carregar_pontos_calibracao_supabase(srv.url_base, "chave_srv_teste")
+        cals = carregar_pontos_calibracao_supabase(srv.url_base, "sb_secret_chave_moderna_teste")
         assert carregar_pontos_calibracao_supabase(None, None) == []
+
+    hdrs_supabase = [
+        hdrs
+        for path, hdrs in srv.cabecalhos_requisicoes
+        if path.startswith("/rest/v1/pontos_calibracao_privados")
+    ]
+    assert len(hdrs_supabase) == 1
+    assert hdrs_supabase[0].get("apikey") == "sb_secret_chave_moderna_teste"
+    assert "authorization" not in hdrs_supabase[0]
 
     assert len(pubs) == 1
     assert len(cals) == 2

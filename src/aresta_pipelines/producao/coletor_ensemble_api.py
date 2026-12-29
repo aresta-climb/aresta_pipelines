@@ -262,17 +262,32 @@ async def coletar_modelo_ensemble_api(
     cliente_r2: InterfaceClienteR2,
     url_ensemble_api: str = URL_ENSEMBLE_API_PADRAO,
     token_proxy: str | None = None,
+    cf_access_client_id: str | None = None,
+    cf_access_client_secret: str | None = None,
     url_base_s3: str = URL_OPENMETEO_S3,
     tamanho_lote: int = 5,
     pausa_entre_lotes_s: float = 2.0,
     forecast_days: int = 7,
     atraso_retry_s: float = 0.5,
 ) -> dict[str, object]:
-    """Coleta micro-lotes espaçados via proxy da `vm-servicos` somente quando sair rodada nova."""
-    url_meta = f"{url_base_s3.rstrip('/')}/data/{spec.s3_meta_id}/static/meta.json"
-    headers_api = {"Authorization": f"Bearer {token_proxy.strip()}"} if (token_proxy or "").strip() else {}
+    """Coleta micro-lotes espaçados via proxy Zero Trust + Bearer da `vm-servicos` somente quando sair rodada nova."""
+    cf_id = (cf_access_client_id or "").strip()
+    cf_secret = (cf_access_client_secret or "").strip()
+    if bool(cf_id) != bool(cf_secret):
+        raise ValueError(
+            "Credenciais Cloudflare Access Zero Trust (CF-Access) incompletas: "
+            "informe tanto cf_access_client_id quanto cf_access_client_secret."
+        )
 
-    async with httpx.AsyncClient(timeout=45.0) as cli:
+    url_meta = f"{url_base_s3.rstrip('/')}/data/{spec.s3_meta_id}/static/meta.json"
+    headers_api: dict[str, str] = {}
+    if (token_proxy or "").strip():
+        headers_api["Authorization"] = f"Bearer {token_proxy.strip()}"
+    if cf_id and cf_secret:
+        headers_api["CF-Access-Client-Id"] = cf_id
+        headers_api["CF-Access-Client-Secret"] = cf_secret
+
+    async with httpx.AsyncClient(timeout=45.0, follow_redirects=False) as cli:
         r_meta = await requisitar_com_retry(cli, "GET", url_meta, atraso_retry_s=atraso_retry_s)
         if r_meta.status_code == 404:
             return {"fonte_id": spec.fonte_id, "status": "meta_ausente"}

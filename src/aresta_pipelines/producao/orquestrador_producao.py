@@ -98,10 +98,12 @@ class ConfiguracaoExecucaoProducao:
     pasta_raiz_drive_id: str | None = None
     url_indice_picos: str = URL_INDICE_PICOS
     supabase_url: str | None = None
-    supabase_service_role_key: str | None = None
+    supabase_secret_key: str | None = None
     url_openmeteo_s3: str = URL_OPENMETEO_S3
     url_ensemble_api: str = URL_ENSEMBLE_API_PADRAO
     token_ensemble_proxy: str | None = None
+    cf_access_client_id_ensemble_proxy: str | None = None
+    cf_access_client_secret_ensemble_proxy: str | None = None
     url_goes19_s3: str = URL_GOES19_S3
     url_inpe_merge: str = URL_INPE_MERGE_HOURLY
     dsn_sentry: str | None = None
@@ -457,7 +459,7 @@ async def executar_ciclo_producao(cfg: ConfiguracaoExecucaoProducao) -> dict[str
     if precisa_pontos:
         pontos_pub = carregar_picos_publicos_http(cfg.url_indice_picos)
         pontos_cal = carregar_pontos_calibracao_supabase(
-            cfg.supabase_url, cfg.supabase_service_role_key
+            cfg.supabase_url, cfg.supabase_secret_key
         )
 
     def _registrar_erro(contexto: str, exc: Exception) -> None:
@@ -503,6 +505,8 @@ async def executar_ciclo_producao(cfg: ConfiguracaoExecucaoProducao) -> dict[str
                     cliente_r2=cfg.cliente_r2,
                     url_ensemble_api=cfg.url_ensemble_api,
                     token_proxy=cfg.token_ensemble_proxy,
+                    cf_access_client_id=cfg.cf_access_client_id_ensemble_proxy,
+                    cf_access_client_secret=cfg.cf_access_client_secret_ensemble_proxy,
                     url_base_s3=cfg.url_openmeteo_s3,
                     pausa_entre_lotes_s=cfg.pausa_ensemble_api_s,
                     atraso_retry_s=cfg.atraso_retry_s,

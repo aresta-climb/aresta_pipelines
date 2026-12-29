@@ -163,3 +163,54 @@ def test_coletar_modelo_open_meteo_data_s3_regular_e_icosaedrica_publica_r2_isol
     assert r_ico["status"] == "ok"
     df_ico = pl.read_parquet(io.BytesIO(r2.baixar_objeto(r_ico["chaves"][0])))
     assert abs(float(df_ico["precipitation_probability"][0]) - 80.0) < 0.5
+
+
+def test_coletar_modelo_open_meteo_data_s3_alinha_com_nan_quando_variavel_tem_chunk_ausente(tmp_path: Path):
+    srv = ServidorHttpFake()
+    r2 = ClienteR2Fake()
+    dt_s = 3600
+    ctl = 4
+    # Inicia no passo 2 do chunk c_idx e cruza para c_idx + 1 (2 chunks na janela)
+    c_idx = 100
+    init_ts = c_idx * dt_s * ctl + 2 * dt_s
+    meta = {
+        "temporal_resolution_seconds": dt_s,
+        "chunk_time_length": ctl,
+        "last_run_initialisation_time": init_ts,
+        "last_run_availability_time": init_ts + 600,
+        "data_end_time": init_ts + 4 * dt_s,
+    }
+    srv.registrar("/data/ukmo_parcial/static/meta.json", json.dumps(meta).encode())
+    srv.registrar(
+        f"/data/ukmo_parcial/temperature_2m/chunk_{c_idx}.om",
+        gerar_arquivo_om_bytes(np.full((4, 8, ctl), 20.0, dtype=np.float32), chunks=[1, 8, ctl]),
+    )
+    srv.registrar(
+        f"/data/ukmo_parcial/temperature_2m/chunk_{c_idx + 1}.om",
+        gerar_arquivo_om_bytes(np.full((4, 8, ctl), 25.0, dtype=np.float32), chunks=[1, 8, ctl]),
+    )
+    # shortwave_radiation só existe no 1º chunk; o 2º chunk retorna 404 (caso real da issue #10!)
+    srv.registrar(
+        f"/data/ukmo_parcial/shortwave_radiation/chunk_{c_idx}.om",
+        gerar_arquivo_om_bytes(np.full((4, 8, ctl), 400.0, dtype=np.float32), chunks=[1, 8, ctl]),
+    )
+
+    spec = DefinicaoFonteDataS3(
+        "ukmo_parcial", "regular_wgs84", ("temperature_2m", "shortwave_radiation"), 45.0
+    )
+    pub = [PontoProducao("publico", -19.35, -43.62)]
+
+    with srv:
+        res = asyncio.run(
+            coletar_modelo_open_meteo_data_s3(
+                spec, 0, pub, [], r2, tmp_path, horizonte_horas=4, url_base_s3=srv.url_base, atraso_retry_s=0.01
+            )
+        )
+
+    assert res["status"] == "ok"
+    df = pl.read_parquet(io.BytesIO(r2.baixar_objeto(res["chaves"][0])))
+    assert df.height == 4
+    sw = df["shortwave_radiation"].to_list()
+    assert abs(sw[0] - 400.0) < 1.0
+    assert abs(sw[1] - 400.0) < 1.0
+    assert np.isnan(sw[2]) and np.isnan(sw[3])

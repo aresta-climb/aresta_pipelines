@@ -237,18 +237,22 @@ async def _ler_variavel_chunks_om(
     grupos_y = list(por_y.items())
 
     fatias_t: list[np.ndarray] = []
-    tempos_s: list[int] = []
+    tempos_s: list[tuple[int, int, int]] = []
+    leu_algum_chunk = False
 
     for c_idx, i0, i1, t_base in blocos_chunk:
+        n_t = i1 - i0
+        mat = np.full((len(celulas), n_t), np.nan, dtype=np.float32)
         url_om = f"{url_base_s3.rstrip('/')}/data/{modelo_id}/{variavel}/chunk_{c_idx}.om"
         fs = HttpxRangeFs(cliente, semaforo, atraso_retry_s=atraso_retry_s)
         try:
             leitor = await OmFileReaderAsync.from_fsspec(fs, url_om)
         except FileNotFoundError:
+            fatias_t.append(mat)
+            tempos_s.append((t_base, i0, i1))
             continue
 
-        n_t = i1 - i0
-        mat = np.full((len(celulas), n_t), np.nan, dtype=np.float32)
+        leu_algum_chunk = True
 
         async def _ler_linha(iy: int, pares: list[tuple[int, int]], _leitor=leitor, _i0=i0, _i1=i1) -> tuple[list[int], np.ndarray]:
             xs = [x for _, x in pares]
@@ -268,10 +272,9 @@ async def _ler_variavel_chunks_om(
             for k, pos_c in enumerate(posicoes):
                 mat[pos_c, :] = valores[k]
         fatias_t.append(mat)
-        # Recompõe timestamps da fatia via t_base (dt derivado pela diferença entre passos se >1)
-        tempos_s.append((t_base, i0, i1))  # type: ignore[arg-type]
+        tempos_s.append((t_base, i0, i1))
 
-    if not fatias_t:
+    if not leu_algum_chunk:
         return None
     return np.concatenate(fatias_t, axis=1), tempos_s  # type: ignore[return-value]
 

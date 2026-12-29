@@ -20,6 +20,8 @@ import httpx
 
 BUCKET_HISTORICO_PADRAO = "aresta-clima-historico"
 CHAVE_ESTADO_COLETA_ESTENDIDA = "v2/meta/estado_coleta_estendida.json"
+CHAVE_ESTADO_COLETA_ABI = "v2/meta/estado_coleta_abi.json"
+CHAVE_ESTADO_COLETA_CPTEC = "v2/meta/estado_coleta_cptec.json"
 
 
 class InterfaceClienteR2(Protocol):

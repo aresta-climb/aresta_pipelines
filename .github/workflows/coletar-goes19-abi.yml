@@ -1,0 +1,48 @@
+# SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
+# SPDX-License-Identifier: MPL-2.0
+
+name: Coletar NOAA GOES-19 ABI para R2 v2 (30 min)
+
+on:
+  schedule:
+    # A cada 30 minutos (:08 e :38 UTC, após a janela de ~7,5 min do DSRF)
+    - cron: "8,38 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coletar-goes19-abi-30m
+  cancel-in-progress: false
+
+jobs:
+  coletar-abi:
+    name: Coletar GOES-19 ABI (C13 2km, ACHAF 10km e DSRF 2km diurno)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONPATH: "."
+      R2_DINAMICO_ACCOUNT_ID: ${{ secrets.R2_DINAMICO_ACCOUNT_ID }}
+      R2_DINAMICO_ACCESS_KEY_ID: ${{ secrets.R2_DINAMICO_ACCESS_KEY_ID }}
+      R2_DINAMICO_SECRET_ACCESS_KEY: ${{ secrets.R2_DINAMICO_SECRET_ACCESS_KEY }}
+      R2_BUCKET_HISTORICO: ${{ secrets.R2_BUCKET_HISTORICO }}
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+      SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Instalar uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Instalar dependências
+        run: uv sync --frozen --no-dev
+
+      - name: Executar ciclo incremental GOES-19 ABI
+        run: uv run python -u scripts/coletar_goes19_abi_producao.py

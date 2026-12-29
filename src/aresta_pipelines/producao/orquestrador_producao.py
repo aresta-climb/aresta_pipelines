@@ -310,11 +310,11 @@ async def _coletar_inpe_merge_incremental(
 ) -> tuple[int, list[str]]:
     """Coleta horas novas do CPTEC/INPE MERGE nas últimas 12 horas via `gribberish`."""
     hora_teto = agora.replace(minute=0, second=0, microsecond=0)
-    inicio_dt = max(
-        hora_teto - timedelta(hours=12),
-        datetime.fromtimestamp(ultimo_ts, tz=UTC) + timedelta(hours=1)
+    piso_janela = hora_teto - timedelta(hours=12)
+    inicio_dt = (
+        max(piso_janela, datetime.fromtimestamp(ultimo_ts, tz=UTC) + timedelta(hours=1))
         if ultimo_ts > 0
-        else hora_teto - timedelta(hours=3),
+        else piso_janela
     )
     horas: list[datetime] = []
     cur = inicio_dt

@@ -352,3 +352,43 @@ def test_executar_ciclo_producao_isola_falhas_por_fonte_e_trata_glm_vazio_e_sem_
     ctxs2 = {e["contexto"] for e in res2["erros"]}
     assert {"dynamical:ecmwf_ifs_ens", "goes19_glm"} <= ctxs2
     assert res3["erros"] == []
+
+
+def test_inpe_merge_lookback_inicial_12h_captura_quadros_com_atraso_de_publicacao():
+    agora = datetime(2026, 12, 28, 12, 30, tzinfo=UTC)
+    srv = ServidorHttpFake()
+    r2 = ClienteR2Fake()
+    # Simula latência real do CPTEC/INPE (~5 h): 08Z..12Z retornam 404, 07Z está publicado
+    srv.registrar(
+        "/merge/2026/12/28/MERGE_CPTEC_2026122807.grib2",
+        gerar_grib2_inpe_merge_bytes(
+            np.array([[1.2, 3.4]], dtype=np.float64),
+            lat_ini=-19.55,
+            lon_ini_360=316.45,
+            dia=28,
+            hora=7,
+        ),
+    )
+
+    with srv:
+        cfg = ConfiguracaoExecucaoProducao(
+            cliente_r2=r2,
+            url_inpe_merge=f"{srv.url_base}/merge",
+            incluir_open_meteo_s3=False,
+            incluir_ensemble_api=False,
+            incluir_dynamical_ensembles=False,
+            incluir_goes19_glm=False,
+            incluir_inpe_merge=True,
+            incluir_imerg_late=False,
+            incluir_chirps_prelim=False,
+            atraso_retry_s=0.001,
+            agora=agora,
+        )
+        res = asyncio.run(executar_ciclo_producao(cfg))
+
+    assert res["erros"] == []
+    assert res["inpe_merge_chaves"] == 1
+    assert r2.baixar_objeto("v2/observacoes/inpe_merge/ano=2026/mes=12/dia=28/merge_2026122807Z.parquet") is not None
+    estado = ler_json_r2(r2, CHAVE_ESTADO_COLETA_ESTENDIDA)
+    assert estado is not None
+    assert estado["ultimo_ts_inpe_merge"] == int(datetime(2026, 12, 28, 7, 0, tzinfo=UTC).timestamp())

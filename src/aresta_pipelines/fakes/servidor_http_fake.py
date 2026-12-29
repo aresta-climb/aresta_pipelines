@@ -297,6 +297,7 @@ class ServidorHttpFake:
     def __init__(self) -> None:
         self._rotas: dict[str, tuple[bytes, str]] = {}
         self._falhas_fila: dict[str, list[int]] = {}
+        self._respostas_fila: dict[str, list[tuple[int, bytes, dict[str, str]]]] = {}
         self._requisicoes: list[tuple[str, str, str | None]] = []
         self._cabecalhos_requisicoes: list[tuple[str, dict[str, str]]] = []
         self._servidor: ThreadingHTTPServer | None = None
@@ -309,6 +310,14 @@ class ServidorHttpFake:
     def programar_falhas(self, caminho: str, codigos_status: list[int]) -> None:
         """Programa uma fila de códigos HTTP de falha (ex.: `[503]`) antes de responder normalmente."""
         self._falhas_fila[caminho] = list(codigos_status)
+
+    def programar_respostas(
+        self,
+        caminho: str,
+        respostas: list[tuple[int, bytes, dict[str, str]]],
+    ) -> None:
+        """Programa respostas completas `(status, corpo_bytes, cabecalhos)` antes do recurso estático."""
+        self._respostas_fila[caminho] = list(respostas)
 
     @property
     def requisicoes(self) -> list[tuple[str, str, str | None]]:
@@ -355,6 +364,18 @@ class ServidorHttpFake:
                     self.send_response(codigo)
                     self.send_header("Content-Length", "0")
                     self.end_headers()
+                    return
+
+                fila_resp = dono._respostas_fila.get(chave) or dono._respostas_fila.get(chave_dec)
+                if fila_resp:
+                    codigo, corpo, cab_extra = fila_resp.pop(0)
+                    self.send_response(codigo)
+                    for k_cab, v_cab in cab_extra.items():
+                        self.send_header(k_cab, v_cab)
+                    self.send_header("Content-Length", str(len(corpo)))
+                    self.end_headers()
+                    if not apenas_cabecalho:
+                        self.wfile.write(corpo)
                     return
 
                 item = dono._rotas.get(chave) or dono._rotas.get(chave_dec)

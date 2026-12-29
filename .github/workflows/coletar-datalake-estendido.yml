@@ -20,7 +20,7 @@ jobs:
   coletar-estendido:
     name: Coletar S3 Open-Meteo, Ensembles, Dynamical, GOES-19 GLM, INPE MERGE e IMERG
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     env:
       PYTHONPATH: "."
       R2_DINAMICO_ACCOUNT_ID: ${{ secrets.R2_DINAMICO_ACCOUNT_ID }}

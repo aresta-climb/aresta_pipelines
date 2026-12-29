@@ -18,6 +18,7 @@ from aresta_pipelines.fakes.servidor_http_fake import ServidorHttpFake
 from aresta_pipelines.producao.coletor_ensemble_api import (
     MODELOS_ENSEMBLE_API,
     DefinicaoEnsembleApi,
+    calcular_pausa_segura_lote_s,
     coletar_modelo_ensemble_api,
 )
 from aresta_pipelines.producao.pontos_producao import PontoProducao
@@ -211,3 +212,81 @@ def test_coletar_modelo_ensemble_api_falha_rapido_com_credencial_zero_trust_inco
                 spec, 0, pub, [], r2, cf_access_client_id=None, cf_access_client_secret="apenas_secret"
             )
         )
+
+
+def test_calcular_pausa_segura_e_cadencia_adaptativa_com_erro_429_sem_vazar_coordenadas():
+    spec_icon = next(m for m in MODELOS_ENSEMBLE_API if m.fonte_id == "dwd_icon_global_eps")
+    spec_wn2 = next(m for m in MODELOS_ENSEMBLE_API if m.fonte_id == "google_weathernext2_ensemble")
+    # icon_global: 5 locais * (7/14) * (4 * 40 / 10) = 40 chamadas ponderadas -> (40 / 420) * 60 = 5.714s
+    assert abs(calcular_pausa_segura_lote_s(spec_icon, tamanho_lote=5, forecast_days=7) - (40.0 / 420.0 * 60.0)) < 1e-6
+    assert calcular_pausa_segura_lote_s(spec_wn2, tamanho_lote=5, forecast_days=7) > 6.5
+
+    srv = ServidorHttpFake()
+    r2 = ClienteR2Fake()
+    init_ts = int(datetime(2026, 12, 28, 0, 0, tzinfo=UTC).timestamp())
+    srv.registrar(
+        "/data/cmc_gem_geps/static/meta.json",
+        json.dumps({"last_run_initialisation_time": init_ts, "last_run_availability_time": init_ts}).encode(),
+    )
+    payload_ok = {"hourly": {"time": ["2026-12-28T00:00"], "cape_member01": [250.0]}}
+    srv.registrar(
+        "/v1/ensemble?latitude=-19.5000&longitude=-43.5000&models=gem_global&hourly=cape&forecast_days=7&timezone=GMT",
+        json.dumps(payload_ok).encode(),
+        "application/json",
+    )
+    srv.registrar(
+        "/v1/ensemble?latitude=-25.0000&longitude=-49.0000&models=gem_global&hourly=cape&forecast_days=7&timezone=GMT",
+        json.dumps(payload_ok).encode(),
+        "application/json",
+    )
+
+    spec_leve = DefinicaoEnsembleApi("cmc_gem_geps", "gem_global", "cmc_gem_geps", ("cape",), 0.5, 361, 720, n_membros=21)
+    pausas: list[float] = []
+
+    async def _dormir(seg: float) -> None:
+        pausas.append(seg)
+
+    with srv:
+        # 1 ponto público + 1 ponto calibração: testa pausa adaptativa automática entre escopos!
+        r_ok = asyncio.run(
+            coletar_modelo_ensemble_api(
+                spec_leve,
+                0,
+                [PontoProducao("publico", -19.5, -43.5)],
+                [PontoProducao("calibracao", -25.0, -49.0)],
+                r2,
+                url_ensemble_api=f"{srv.url_base}/v1/ensemble",
+                url_base_s3=srv.url_base,
+                tamanho_lote=1,
+                pausa_entre_lotes_s=None,
+                dormir=_dormir,
+            )
+        )
+        assert r_ok["status"] == "ok"
+        assert len(pausas) == 1
+        assert abs(pausas[0] - calcular_pausa_segura_lote_s(spec_leve, 1, 7)) < 1e-6
+
+        # Testa erro 429 diário propagado com motivo legível e sem vazar latitude/longitude
+        srv.programar_respostas(
+            "/v1/ensemble?latitude=-19.5000&longitude=-43.5000&models=gem_global&hourly=cape&forecast_days=7&timezone=GMT",
+            [(429, b'{"error":true,"reason":"Daily API request limit exceeded."}', {})],
+        )
+        with pytest.raises(RuntimeError) as exc_info:
+            asyncio.run(
+                coletar_modelo_ensemble_api(
+                    spec_leve,
+                    0,
+                    [PontoProducao("publico", -19.5, -43.5)],
+                    [],
+                    r2,
+                    url_ensemble_api=f"{srv.url_base}/v1/ensemble",
+                    url_base_s3=srv.url_base,
+                    tamanho_lote=1,
+                    pausa_entre_lotes_s=0.0,
+                    dormir=_dormir,
+                )
+            )
+        msg = str(exc_info.value)
+        assert "HTTP 429" in msg
+        assert "Daily API request limit exceeded" in msg
+        assert "-19.5000" not in msg

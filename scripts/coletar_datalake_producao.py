@@ -60,11 +60,13 @@ def main() -> None:
         cliente_drive=cliente_drive,
         pasta_raiz_drive_id=pasta_raiz_drive_id,
         supabase_url=os.environ.get("SUPABASE_URL"),
-        supabase_service_role_key=os.environ.get("SUPABASE_SERVICE_ROLE_KEY"),
+        supabase_secret_key=os.environ.get("SUPABASE_SECRET_KEY"),
         url_ensemble_api=(
             os.environ.get("OPEN_METEO_ENSEMBLE_PROXY_URL", "").strip() or URL_ENSEMBLE_API_PADRAO
         ),
         token_ensemble_proxy=os.environ.get("OPEN_METEO_PROXY_TOKEN"),
+        cf_access_client_id_ensemble_proxy=os.environ.get("OPEN_METEO_PROXY_CF_ACCESS_CLIENT_ID"),
+        cf_access_client_secret_ensemble_proxy=os.environ.get("OPEN_METEO_PROXY_CF_ACCESS_CLIENT_SECRET"),
         dsn_sentry=os.environ.get("SENTRY_DSN"),
         incluir_open_meteo_s3=not args.somente_chirps,
         incluir_ensemble_api=not args.somente_chirps,

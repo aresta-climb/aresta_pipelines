@@ -104,7 +104,7 @@ O módulo `src/aresta_pipelines/producao/` alimenta continuamente o bucket priva
 | Secret | Uso |
 | --- | --- |
 | `R2_DINAMICO_ACCOUNT_ID`, `R2_DINAMICO_ACCESS_KEY_ID`, `R2_DINAMICO_SECRET_ACCESS_KEY`, `R2_BUCKET_HISTORICO` | Escrita no bucket privado `aresta-clima-historico` (`v2/...` e `v2/meta/estado_coleta_estendida.json`) |
-| `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | Leitura em runtime de `pontos_calibracao_privados` (isolados sob `v2/calibracao/`, nunca em código/logs) |
-| `OPEN_METEO_ENSEMBLE_PROXY_URL`, `OPEN_METEO_PROXY_TOKEN` | Rota `https://open-meteo-proxy.arestaclimb.com/v1/ensemble` na `vm-servicos` |
+| `SUPABASE_URL`, `SUPABASE_SECRET_KEY` | Leitura em runtime de `pontos_calibracao_privados` via chave secreta moderna (`sb_secret_*` no header `apikey`, isolados sob `v2/calibracao/`, nunca em código/logs) |
+| `OPEN_METEO_ENSEMBLE_PROXY_URL`, `OPEN_METEO_PROXY_TOKEN`, `OPEN_METEO_PROXY_CF_ACCESS_CLIENT_ID`, `OPEN_METEO_PROXY_CF_ACCESS_CLIENT_SECRET` | Rota `https://open-meteo-proxy.arestaclimb.com/v1/ensemble` na `vm-servicos` (Cloudflare Access Zero Trust + Bearer) |
 | `GOOGLE_DRIVE_CLIENT_ID`, `GOOGLE_DRIVE_CLIENT_SECRET`, `GOOGLE_DRIVE_REFRESH_TOKEN`, `GOOGLE_DRIVE_PASTA_RAIZ_ID` | Append POSIX `ustar` do CHIRPS nos `.tar` diários já fechados (`>= D-2`) |
 | `SENTRY_DSN` | Reporte Fail-Fast de falhas por fonte |

@@ -28,8 +28,8 @@ jobs:
       - name: Instalar dependências
         run: uv sync --frozen
 
-      - name: Executar testes comportamentais (100% cobertura)
-        run: uv run pytest --cov=aresta_pipelines --cov-report=term-missing
+      - name: Executar testes comportamentais e guardiões de arquitetura (100% cobertura)
+        run: uv run pytest --cov=aresta_pipelines --cov=tests --cov-report=term-missing
 
       - name: Verificar lint (Ruff)
-        run: uv run ruff check src scripts
+        run: uv run ruff check src scripts tests

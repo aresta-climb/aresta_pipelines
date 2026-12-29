@@ -8,6 +8,8 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import os
+import traceback
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -193,6 +195,16 @@ def salvar_json_r2(cliente: InterfaceClienteR2, chave: str, dados: dict[str, obj
     cliente.publicar_objeto(chave, corpo, content_type="application/json; charset=utf-8")
 
 
+def resolver_ambiente_sentry() -> str:
+    """Resolve o ambiente Sentry (`SENTRY_ENVIRONMENT`, ou `producao` no GitHub Actions, senão `dev`)."""
+    explicito = os.environ.get("SENTRY_ENVIRONMENT", "").strip()
+    if explicito:
+        return explicito
+    if os.environ.get("GITHUB_ACTIONS", "").strip().lower() == "true":
+        return "producao"
+    return "dev"
+
+
 def relatar_erro_sentry(
     dsn: str | None,
     servico: str,
@@ -200,8 +212,12 @@ def relatar_erro_sentry(
     erro: BaseException,
     tags: dict[str, str] | None = None,
     timeout_s: float = 10.0,
+    *,
+    ambiente: str | None = None,
+    nivel: str = "error",
+    git_sha: str | None = None,
 ) -> bool:
-    """Envia um evento de erro ao Sentry via Envelope HTTPS direto (sem SDK externo pesado)."""
+    """Envia um evento de erro ao Sentry via Envelope HTTPS direto com ambiente, git_sha e stacktrace."""
     dsn_limpo = (dsn or "").strip()
     if not dsn_limpo:
         return False
@@ -212,6 +228,33 @@ def relatar_erro_sentry(
     porta = f":{parsed.port}" if parsed.port else ""
     url_envelope = f"{parsed.scheme}://{parsed.hostname}{porta}/api/{projeto_id}/envelope/"
 
+    ambiente_efetivo = (ambiente or "").strip() or resolver_ambiente_sentry()
+    sha_efetivo = (git_sha if git_sha is not None else os.environ.get("GITHUB_SHA", "")).strip()
+    tags_finais: dict[str, str] = {
+        "service": "aresta_pipelines",
+        "servico": servico,
+        "contexto": contexto,
+        **(tags or {}),
+    }
+    if sha_efetivo:
+        tags_finais["git_sha"] = sha_efetivo
+
+    excecao_item: dict[str, object] = {
+        "type": type(erro).__name__,
+        "value": str(erro)[:500],
+    }
+    if erro.__traceback__ is not None:
+        frames = [
+            {
+                "filename": f.filename,
+                "function": f.name,
+                "lineno": f.lineno,
+                "context_line": f.line or "",
+            }
+            for f in traceback.extract_tb(erro.__traceback__)
+        ]
+        excecao_item["stacktrace"] = {"frames": frames}
+
     evento_id = uuid.uuid4().hex
     agora_iso = datetime.now(tz=UTC).isoformat()
     cab_env = json.dumps({"event_id": evento_id, "dsn": dsn_limpo, "sent_at": agora_iso})
@@ -219,13 +262,12 @@ def relatar_erro_sentry(
         {
             "event_id": evento_id,
             "timestamp": agora_iso,
-            "level": "error",
+            "level": nivel,
+            "environment": ambiente_efetivo,
             "platform": "python",
             "server_name": servico,
-            "tags": {"servico": servico, "contexto": contexto, **(tags or {})},
-            "exception": {
-                "values": [{"type": type(erro).__name__, "value": str(erro)[:500]}]
-            },
+            "tags": tags_finais,
+            "exception": {"values": [excecao_item]},
         },
         ensure_ascii=False,
     ).encode("utf-8")
@@ -245,3 +287,17 @@ def relatar_erro_sentry(
             },
         )
         return 200 <= resp.status_code < 300
+
+
+def executar_com_guarda_sentry[T](
+    funcao: Callable[[], T],
+    dsn: str | None,
+    servico: str,
+    contexto: str,
+) -> T:
+    """Executa um pipeline reportando qualquer exceção não tratada ao Sentry (`fatal`) antes de propagar."""
+    try:
+        return funcao()
+    except BaseException as exc:
+        relatar_erro_sentry(dsn, servico, contexto, exc, nivel="fatal")
+        raise

@@ -7,11 +7,13 @@ Pipelines locais em Python (licença **MPL-2.0**, repositório público) para ba
 ## Engenharia e Governança
 
 Este repositório segue integralmente o [AGENTS.md](AGENTS.md):
-- Todo o código, testes e documentação em **português brasileiro** (com cabeçalhos SPDX MPL-2.0).
-- **Espelhamento 1:1** (`modulo.py` ↔ `modulo_test.py`) em `src/aresta_pipelines/`.
-- **100% de cobertura comportamental** exigida em `pyproject.toml` (`--cov-fail-under=100`).
-- **Proibição de mocks** (`unittest.mock`, `MagicMock`, `patch`, `monkeypatch`), utilizando bibliotecas de **Fakes determinísticos** (`src/aresta_pipelines/fakes/`) também testadas em `*_fake_test.py`.
-- **Auditoria estrutural automatizada** em `configuracao_test.py` (espelhamento 1:1, ausência de mocks e ausência de imports de `fakes/` no código de produção).
+- Todo o código, testes, especificações OpenSpec e fichas técnicas em **português brasileiro**.
+- **Cabeçalhos SPDX `MPL-2.0` obrigatórios** em todos os `.py`, `.yml`, `.yaml` e `.toml` (auditado por `tests/validador_cabecalhos_spdx_test.py`).
+- **Espelhamento 1:1** (`modulo.py` ↔ `modulo_test.py`) em `src/aresta_pipelines/` e `tests/`.
+- **100% de cobertura comportamental** exigida em `pyproject.toml` (`pytest --cov=aresta_pipelines --cov=tests --cov-fail-under=100`).
+- **Proibição de mocks** (`unittest.mock`, `MagicMock`, `patch`, `monkeypatch` mutável) e de `except` genéricos silenciosos (auditado por AST em `tests/governanca_testes_test.py`), utilizando bibliotecas de **Fakes determinísticos** (`src/aresta_pipelines/fakes/`) testadas em `*_fake_test.py`.
+- **OpenSpec (`openspec/`)**: toda nova camada de dataset ou modelo (como `openspec/changes/golden-set-observacoes-v1/`) é especificada antes da implementação e documentada por **Fichas Técnicas em Markdown** legíveis por humanos em `docs/fichas_tecnicas/`.
+- **Observabilidade no Sentry**: todas as falhas de produção e CLI são reportadas ao projeto Sentry `aresta_pipelines` (`SENTRY_DSN`), roteadas automaticamente para Issues neste repositório pelo `aresta-alertas-worker`.
 
 ## Fontes de Dados do Recorte A (`2026-09-01` a `2026-12-27`)
 

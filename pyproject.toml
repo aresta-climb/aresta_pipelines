@@ -48,12 +48,12 @@ build-backend = "hatchling.build"
 packages = ["src/aresta_pipelines"]
 
 [tool.pytest.ini_options]
-testpaths = ["src"]
+testpaths = ["src", "tests"]
 python_files = ["*_test.py"]
 pythonpath = ["src", "."]
 
 [tool.coverage.run]
-source = ["src/aresta_pipelines"]
+source = ["src/aresta_pipelines", "tests"]
 omit = ["*_test.py", "*/__init__.py"]
 
 [tool.coverage.report]

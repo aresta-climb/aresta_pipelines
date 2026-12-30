@@ -16,7 +16,7 @@ Executa de forma idempotente e atômica:
    (único artefato `.onnx`, zero `XGBoost`, zero `PyTorch` em runtime);
 8. Camada pontual `combinado_hibrido_v2` via `Residual Kriging/IDW` (*leave-station-out* nas
    estações + projeção nos `32` picos públicos);
-9. Cópia automática das Fichas Técnicas co-locadas e do guia arquitetural ONNX para `dados/`.
+9. Cópia automática das Fichas Técnicas co-locadas e do guia arquitetural ONNX para `dados/` e `modelos/`.
 """
 
 from __future__ import annotations

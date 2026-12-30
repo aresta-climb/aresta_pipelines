@@ -9,12 +9,15 @@ import ast
 from pathlib import Path
 
 from aresta_pipelines.configuracao import (
+    DIR_DADOS,
+    DIR_MODELOS,
     FONTES_DYNAMICAL,
     MAPA_FONTES_DYNAMICAL,
     MAPA_MODELOS_OPEN_METEO,
     MAPA_MODELOS_OPEN_METEO_CONVECTIVO,
     MODELOS_OPEN_METEO,
     MODELOS_OPEN_METEO_CONVECTIVO,
+    RAIZ_REPOSITORIO,
     garantir_diretorios_base,
 )
 
@@ -34,6 +37,8 @@ def test_catalogo_modelos_open_meteo_cobre_todos_os_15_globais_unicos():
 
 
 def test_garantir_diretorios_base_cria_arvore_idempotente(tmp_path: Path):
+    assert DIR_MODELOS == RAIZ_REPOSITORIO / "modelos"
+    assert DIR_DADOS not in DIR_MODELOS.parents
     garantir_diretorios_base(tmp_path)
     garantir_diretorios_base(tmp_path)
     assert (tmp_path / "brutos" / "cemaden_manual").is_dir()

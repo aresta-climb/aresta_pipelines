@@ -10,6 +10,7 @@ from datetime import date
 from pathlib import Path
 
 RAIZ_REPOSITORIO = Path(__file__).resolve().parents[2]
+DIR_MODELOS = RAIZ_REPOSITORIO / "modelos"
 DIR_DADOS = RAIZ_REPOSITORIO / "dados"
 DIR_BRUTOS = DIR_DADOS / "brutos"
 DIR_BRUTOS_INMET = DIR_BRUTOS / "inmet"

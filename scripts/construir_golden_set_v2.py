@@ -14,6 +14,7 @@ from aresta_pipelines.configuracao import (
     DATA_FIM_RECORTE_A,
     DATA_INICIO_RECORTE_A,
     DIR_DADOS,
+    DIR_MODELOS,
     DIR_PARQUET_MALHA,
     DIR_PARQUET_OBSERVACOES,
 )
@@ -43,7 +44,7 @@ def _executar_cli() -> None:
         dir_observacoes=DIR_PARQUET_OBSERVACOES,
         caminho_pontos=DIR_PARQUET_MALHA / "pontos_recorte_a.parquet",
         dir_saida_datasets=DIR_DADOS / "parquet" / "observacoes_limpas",
-        dir_saida_modelos=DIR_DADOS / "modelos" / "golden_set_v2",
+        dir_saida_modelos=DIR_MODELOS / "golden_set_v2",
         inicio_utc=inicio_utc,
         fim_utc=fim_utc,
         dim_oculta_onnx=args.dim_oculta,

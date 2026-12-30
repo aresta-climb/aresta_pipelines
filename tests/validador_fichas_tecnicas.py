@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
 # SPDX-License-Identifier: MPL-2.0
 
-"""Validador automatizado das Fichas Técnicas em Markdown co-locadas por dataset e modelo."""
+"""Validador automatizado das Fichas Técnicas e documentação arquitetural co-locadas."""
 
 from __future__ import annotations
 
@@ -14,15 +14,18 @@ FICHAS_OBRIGATORIAS_GOLDEN_SET: tuple[str, ...] = (
     "combinado_pontual_v1",
     "inpe_merge_calibrado_v1",
     "pardig_nrt_calibrado_v1",
-    "combinado_areal_0p10_v1",
-    "combinado_hibrido_v1",
+    "combinado_areal_0p10_v2",
+    "combinado_hibrido_v2",
     "raios_glm_horario_v1",
-    "xgboost_hurdle_causal_v1",
-    "mlp_residual_onnx_v1",
+    "mlp_residual_onnx_v2",
 )
 
 FICHAS_OBRIGATORIAS_RAIOS: tuple[str, ...] = (
     "mlp_raios_multihead_7d_v1",
+)
+
+DOCUMENTOS_ARQUITETURA_ONNX: tuple[str, ...] = (
+    "arquitetura_mlp_multihead_onnx",
 )
 
 SECOES_MINIMAS_OBRIGATORIAS: tuple[tuple[str, str], ...] = (
@@ -52,12 +55,15 @@ def validar_ficha_tecnica(caminho: Path) -> list[str]:
 
 
 def validar_fichas_repositorio(raiz_repo: Path) -> list[str]:
-    """Audita todas as Fichas Técnicas co-locadas em `observacoes/` e `raios/`."""
+    """Audita todas as Fichas Técnicas e o guia arquitetural ONNX co-locados no repositório."""
     pasta_obs = raiz_repo / "src" / "aresta_pipelines" / "observacoes"
     pasta_raios = raiz_repo / "src" / "aresta_pipelines" / "raios"
+    pasta_onnx = raiz_repo / "src" / "aresta_pipelines" / "modelos_onnx"
     erros: list[str] = []
     for identificador in FICHAS_OBRIGATORIAS_GOLDEN_SET:
         erros.extend(validar_ficha_tecnica(pasta_obs / f"{identificador}.md"))
     for identificador in FICHAS_OBRIGATORIAS_RAIOS:
         erros.extend(validar_ficha_tecnica(pasta_raios / f"{identificador}.md"))
+    for identificador in DOCUMENTOS_ARQUITETURA_ONNX:
+        erros.extend(validar_ficha_tecnica(pasta_onnx / f"{identificador}.md"))
     return erros

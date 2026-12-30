@@ -67,8 +67,11 @@ def _popular_base_sintetica(raiz_parquet: Path) -> None:
                 mm = float(round(rng.uniform(0.3, 1.2), 2))
             else:
                 mm = float(round(rng.uniform(2.0, 4.0), 2))
-            t_c = 22.0 + (h_i % 6)
-            td_c = 17.0
+            # Em INMET, timestamp_utc=H+1 traz acumulado de [H, H+1) e instantânea de H+1 exato:
+            # usamos temperatura dependente de (h_i + 1) para comprovar ausência de shift -1h!
+            h_inst = h_i + 1
+            t_c = 20.0 + (h_inst % 12) * 0.5
+            td_c = 15.0
             inmet_rows.append(
                 {
                     "timestamp_utc": h_ts + timedelta(hours=1),
@@ -79,9 +82,9 @@ def _popular_base_sintetica(raiz_parquet: Path) -> None:
                     "temp_c": t_c,
                     "ponto_orvalho_c": td_c,
                     "umidade_rel_pct": calcular_ur_magnus(t_c, td_c),
-                    "vento_vel_ms": 2.5 + (h_i % 3),
-                    "vento_rajada_ms": 5.0 + (h_i % 3),
-                    "vento_dir_graus": float((h_i * 20) % 360),
+                    "vento_vel_ms": 2.5 + (h_inst % 3),
+                    "vento_rajada_ms": 5.0 + (h_inst % 3),
+                    "vento_dir_graus": float((h_inst * 20) % 360),
                     "radiacao_global_wm2": 400.0 if 11 <= h_ts.hour <= 20 else None,
                     "pressao_estacao_hpa": p_std,
                 }
@@ -169,6 +172,20 @@ def test_orquestrador_constroi_todos_os_datasets_modelos_e_copia_fichas_tecnicas
         assert (cfg.dir_saida_datasets / ds / "FICHA_TECNICA.md").exists(), ds
 
     assert (cfg.dir_saida_datasets / "inmet_limpo_v1" / "secagem_horario.parquet").exists()
+    df_sec = pl.read_parquet(cfg.dir_saida_datasets / "inmet_limpo_v1" / "secagem_horario.parquet")
+    # Verifica alinhamento exato: em hora_utc=12:00Z, temp_c vem da leitura instantânea das 12:00Z (h_inst=12 -> 20.0),
+    # enquanto radiacao_global_wm2 vem do acumulado [12:00, 13:00) registrado em timestamp_utc=13:00Z (400.0 W/m²)!
+    linha_12z = df_sec.filter(
+        (pl.col("codigo_inmet") == "A001") & (pl.col("hora_utc") == datetime(2026, 11, 1, 12, 0, tzinfo=UTC))
+    )
+    assert linha_12z.height == 1
+    assert linha_12z["temp_c"][0] == 20.0
+    assert linha_12z["radiacao_global_wm2"][0] == 400.0
+    linha_11z = df_sec.filter(
+        (pl.col("codigo_inmet") == "A001") & (pl.col("hora_utc") == datetime(2026, 11, 1, 11, 0, tzinfo=UTC))
+    )
+    assert linha_11z["temp_c"][0] == 25.5  # 20.0 + 11 * 0.5 (sem deslocamento -1h!)
+    assert linha_11z["radiacao_global_wm2"][0] == 400.0  # acumulado [11:00, 12:00) vindo das 12:00Z!
     assert (cfg.dir_saida_datasets / "google_pardig" / "mascara_integridade_horaria.parquet").exists()
     assert (cfg.dir_saida_modelos / "inpe_merge_qm_regional.json").exists()
     assert (cfg.dir_saida_modelos / "pardig_nrt_qm_regional.json").exists()

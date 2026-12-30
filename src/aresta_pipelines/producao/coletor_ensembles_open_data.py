@@ -25,6 +25,7 @@ import httpx
 import numpy as np
 
 from aresta_pipelines.coletores.http_resiliente import requisitar_com_retry
+from aresta_pipelines.coletores.open_meteo_s3 import sanitizar_variavel_open_meteo
 from aresta_pipelines.configuracao import HORIZONTE_ANALISE_HORAS
 from aresta_pipelines.producao.pontos_producao import (
     CelulaProducao,
@@ -43,8 +44,11 @@ FONTES_ENSEMBLES_OPEN_DATA: tuple[str, ...] = (
     "ncep_aigefs025",
     "ncep_gefs025_cape",
     "ecmwf_ifs025_ensemble_cape",
+    "ecmwf_ifs025_ensemble_12z",
     "ukmo_global_ensemble_20km",
 )
+
+PARAMS_ECMWF_ENS_12Z: frozenset[str] = frozenset({"tp", "2t", "2d", "10u", "10v", "ssrd"})
 
 MEMBROS_AIGEFS_PADRAO: tuple[str, ...] = tuple(f"mem{i:03d}" for i in range(31))
 PASSOS_AIGEFS_PADRAO: tuple[int, ...] = tuple(range(6, HORIZONTE_ANALISE_HORAS + 1, 6))
@@ -477,6 +481,186 @@ async def coletar_ecmwf_cape_open_data(
     return {"fonte_id": "ecmwf_ifs025_ensemble_cape", "status": "ok", "init_ts": init_ts, "chaves": chaves}
 
 
+async def coletar_ecmwf_ifs_ens_12z_open_data(
+    ultimo_init_ts: int,
+    pontos_publicos: list[PontoProducao],
+    pontos_calibracao: list[PontoProducao],
+    cliente_r2: InterfaceClienteR2,
+    url_base: str = URL_ECMWF_GCS_PADRAO,
+    passos_horas: tuple[int, ...] = PASSOS_ECMWF_PADRAO,
+    passo_sentinela: int = HORIZONTE_ANALISE_HORAS,
+    agora: datetime | None = None,
+    atraso_retry_s: float = 0.4,
+    concorrencia: int = 32,
+) -> dict[str, object]:
+    """Coleta o ciclo diário `12Z` completo do ECMWF IFS-ENS (51 membros) no GCS `ecmwf-open-data`.
+
+    Complementa o ciclo `00Z` do Dynamical.org para rejuvenescer em `12 h` a previsão das `19h BRT`,
+    extraindo via HTTP Range coalescido `tp`, `2t`, `2d`, `10u`, `10v` e `ssrd` e diferenciando
+    acumulados membro a membro (`m_idx = 0` para controle `oper-fc`, `1..50` para `enfo-ef`).
+    """
+    ref_agora = agora or datetime.now(tz=UTC)
+    base = url_base.rstrip("/")
+    cels_pub, cels_cal = deduplicar_celulas_grade_regular(
+        pontos_publicos, pontos_calibracao, 0.25, ny=721, nx=1440
+    )
+    todas = [*cels_pub, *cels_cal]
+    if not todas:
+        return {"fonte_id": "ecmwf_ifs025_ensemble_12z", "status": "sem_pontos"}
+
+    def _url_ecmwf(ciclo: datetime, stream: str, sufixo: str, passo: int) -> str:
+        ymd = ciclo.strftime("%Y%m%d")
+        hh = ciclo.strftime("%H")
+        return f"{base}/{ymd}/{hh}z/ifs/0p25/{stream}/{ymd}{hh}0000-{passo}h-{stream}-{sufixo}"
+
+    ciclos_12z = [c for c in gerar_ciclos_candidatos_utc(ref_agora, horas_janela=36) if c.hour == 12]
+    semaforo = asyncio.Semaphore(concorrencia)
+    async with httpx.AsyncClient(
+        timeout=60.0,
+        limits=httpx.Limits(max_connections=concorrencia + 8, max_keepalive_connections=concorrencia),
+    ) as cli:
+        ciclo: datetime | None = None
+        for cand in ciclos_12z:
+            resp = await requisitar_com_retry(
+                cli,
+                "HEAD",
+                f"{_url_ecmwf(cand, 'enfo', 'ef', passo_sentinela)}.index",
+                atraso_retry_s=atraso_retry_s,
+            )
+            if resp.status_code == 200:
+                ciclo = cand
+                break
+        if ciclo is None:
+            return {"fonte_id": "ecmwf_ifs025_ensemble_12z", "status": "rodada_indisponivel"}
+        init_ts = int(ciclo.timestamp())
+        if init_ts <= ultimo_init_ts:
+            return {"fonte_id": "ecmwf_ifs025_ensemble_12z", "status": "sem_rodada_nova", "init_ts": init_ts}
+
+        async def _baixar_arquivo_recs(
+            url_grib: str,
+            registros: list[tuple[int, str, int, int]],
+        ) -> list[tuple[int, str, np.ndarray]]:
+            if not registros:
+                return []
+            blocos = coalescer_faixas_bytes([(ini, fim) for _, _, ini, fim in registros])
+
+            async def _buscar_bloco(b_ini: int, b_fim: int | None) -> bytes:
+                async with semaforo:
+                    return await _requisitar_range_bytes(cli, url_grib, b_ini, b_fim, atraso_retry_s)
+
+            buffers = await asyncio.gather(*(_buscar_bloco(bi, bf) for bi, bf in blocos))
+
+            def _decodificar_lote() -> list[tuple[int, str, np.ndarray]]:
+                saida_loc: list[tuple[int, str, np.ndarray]] = []
+                for m_idx, param, ini, _ in registros:
+                    for (b_ini, b_fim), buf in zip(blocos, buffers, strict=True):
+                        if ini >= b_ini and (b_fim is None or ini <= b_fim):
+                            saida_loc.append((m_idx, param, _decodificar_grib2_pontos(buf, ini - b_ini, todas)))
+                            break
+                return saida_loc
+
+            return await asyncio.to_thread(_decodificar_lote)
+
+        def _extrair_registros_index(
+            texto: str,
+            m_idx_fixo: int | None,
+        ) -> list[tuple[int, str, int, int]]:
+            registros: list[tuple[int, str, int, int]] = []
+            for rec in (json.loads(ln) for ln in texto.splitlines() if ln.strip()):
+                param = str(rec.get("param", ""))
+                if param in PARAMS_ECMWF_ENS_12Z:
+                    ini = int(rec["_offset"])
+                    fim = ini + int(rec["_length"]) - 1
+                    m_idx = int(rec["number"]) if m_idx_fixo is None else m_idx_fixo
+                    registros.append((m_idx, param, ini, fim))
+            return registros
+
+        async def _coletar_passo(passo: int) -> tuple[int, list[tuple[int, str, np.ndarray]]]:
+            url_ef = _url_ecmwf(ciclo, "enfo", "ef", passo)
+            async with semaforo:
+                r_ef = await requisitar_com_retry(cli, "GET", f"{url_ef}.index", atraso_retry_s=atraso_retry_s)
+            if r_ef.status_code == 404:
+                return passo, []
+            r_ef.raise_for_status()
+            regs_ef = _extrair_registros_index(r_ef.text, m_idx_fixo=None)
+
+            url_op = _url_ecmwf(ciclo, "oper", "fc", passo)
+            async with semaforo:
+                r_op = await requisitar_com_retry(cli, "GET", f"{url_op}.index", atraso_retry_s=atraso_retry_s)
+            regs_op = _extrair_registros_index(r_op.text, m_idx_fixo=0) if r_op.status_code == 200 else []
+
+            res_op, res_ef = await asyncio.gather(
+                _baixar_arquivo_recs(f"{url_op}.grib2", regs_op),
+                _baixar_arquivo_recs(f"{url_ef}.grib2", regs_ef),
+            )
+            return passo, [*res_op, *res_ef]
+
+        resultados = await asyncio.gather(*(_coletar_passo(p) for p in passos_horas))
+
+    validos = sorted(((p, itens) for p, itens in resultados if itens), key=lambda x: x[0])
+    max_m = max(m_idx for _, itens in validos for m_idx, _, _ in itens) + 1
+    n_t, n_c = len(validos), len(todas)
+
+    tp_acum = np.full((max_m, n_t, n_c), np.nan, dtype=np.float32)
+    ssrd_acum = np.full((max_m, n_t, n_c), np.nan, dtype=np.float32)
+    temp = np.full((max_m, n_t, n_c), np.nan, dtype=np.float32)
+    orvalho = np.full((max_m, n_t, n_c), np.nan, dtype=np.float32)
+    u10 = np.full((max_m, n_t, n_c), np.nan, dtype=np.float32)
+    v10 = np.full((max_m, n_t, n_c), np.nan, dtype=np.float32)
+
+    for t_i, (_, itens) in enumerate(validos):
+        for m_idx, param, vet in itens:
+            if param == "tp":
+                tp_acum[m_idx, t_i, :] = vet
+            elif param == "2t":
+                temp[m_idx, t_i, :] = vet - np.float32(273.15)
+            elif param == "2d":
+                orvalho[m_idx, t_i, :] = vet - np.float32(273.15)
+            elif param == "10u":
+                u10[m_idx, t_i, :] = vet
+            elif param == "10v":
+                v10[m_idx, t_i, :] = vet
+            elif param == "ssrd":
+                ssrd_acum[m_idx, t_i, :] = vet
+
+    # Diferencia acumulados desde step=0 membro a membro: tp (m -> mm) e ssrd (J/m² -> W/m²)
+    chuva = np.full((max_m, n_t, n_c), np.nan, dtype=np.float32)
+    radiacao = np.full((max_m, n_t, n_c), np.nan, dtype=np.float32)
+    passos_ord = [p for p, _ in validos]
+    for t_i, p_h in enumerate(passos_ord):
+        if p_h == 0:
+            chuva[:, t_i, :] = np.where(np.isfinite(tp_acum[:, t_i, :]), np.float32(0.0), np.float32(np.nan))
+            continue
+        dt_s = float((p_h - passos_ord[t_i - 1]) * 3600) if t_i > 0 else float(p_h * 3600)
+        tp_ant = tp_acum[:, t_i - 1, :] if t_i > 0 else np.zeros((max_m, n_c), dtype=np.float32)
+        tp_ant_limpo = np.where(np.isfinite(tp_ant), tp_ant, np.float32(0.0))
+        inc_mm = (tp_acum[:, t_i, :] - tp_ant_limpo) * np.float32(1000.0)
+        chuva[:, t_i, :] = sanitizar_variavel_open_meteo("precipitation", inc_mm)
+
+        ss_ant = ssrd_acum[:, t_i - 1, :] if t_i > 0 else np.zeros((max_m, n_c), dtype=np.float32)
+        ss_ant_limpo = np.where(np.isfinite(ss_ant), ss_ant, np.float32(0.0))
+        wm2 = (ssrd_acum[:, t_i, :] - ss_ant_limpo) / np.float32(dt_s)
+        radiacao[:, t_i, :] = sanitizar_variavel_open_meteo("shortwave_radiation", wm2)
+
+    vento = np.hypot(u10, v10) * np.float32(3.6)
+    valid_s = np.array([init_ts + p * 3600 for p in passos_ord], dtype=np.int64)
+    chaves = publicar_parquets_ensemble_r2(
+        fonte_id="ecmwf_ifs025_ensemble_12z",
+        cels_pub=cels_pub,
+        cels_cal=cels_cal,
+        init_ts=init_ts,
+        avail_ts=int(ref_agora.timestamp()),
+        valid_s=valid_s,
+        cliente_r2=cliente_r2,
+        chuva_mm=chuva,
+        temp_c=temp,
+        ponto_orvalho_c=orvalho,
+        vento_kmh=vento,
+        radiacao_solar_wm2=radiacao,
+    )
+    return {"fonte_id": "ecmwf_ifs025_ensemble_12z", "status": "ok", "init_ts": init_ts, "chaves": chaves}
+
+
 async def coletar_ukmo_mogreps_open_data(
     ultimo_init_ts: int,
     pontos_publicos: list[PontoProducao],
@@ -607,6 +791,10 @@ async def coletar_fonte_ensemble_open_data(
         )
     if fonte_id == "ecmwf_ifs025_ensemble_cape":
         return await coletar_ecmwf_cape_open_data(
+            ultimo_init_ts, pontos_publicos, pontos_calibracao, cliente_r2, url_base=url_ecmwf_gcs, agora=agora, atraso_retry_s=atraso_retry_s
+        )
+    if fonte_id == "ecmwf_ifs025_ensemble_12z":
+        return await coletar_ecmwf_ifs_ens_12z_open_data(
             ultimo_init_ts, pontos_publicos, pontos_calibracao, cliente_r2, url_base=url_ecmwf_gcs, agora=agora, atraso_retry_s=atraso_retry_s
         )
     if fonte_id == "ukmo_global_ensemble_20km":

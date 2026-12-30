@@ -33,6 +33,26 @@ from aresta_pipelines.configuracao import (
 )
 
 _NS_S3 = {"s3": "http://s3.amazonaws.com/doc/2006-03-01/"}
+LIMITE_MAX_RADIACAO_SOLAR_WM2 = 1400.0
+_VARIAVEIS_CHUVA_NAO_NEGATIVA: frozenset[str] = frozenset({"precipitation", "rain", "showers"})
+_VARIAVEIS_RADIACAO_SOLAR: frozenset[str] = frozenset(
+    {"shortwave_radiation", "direct_radiation", "diffuse_radiation"}
+)
+
+
+def sanitizar_variavel_open_meteo(variavel: str, valores: np.ndarray) -> np.ndarray:
+    """Aplica limites físicos na ingestão Open-Meteo (chuva >= 0 e radiação em `[0, 1400] W/m²`)."""
+    arr = np.asarray(valores, dtype=np.float32)
+    if variavel in _VARIAVEIS_CHUVA_NAO_NEGATIVA:
+        return np.where(np.isfinite(arr) & (arr < 0.0), np.float32(0.0), arr)
+    if variavel in _VARIAVEIS_RADIACAO_SOLAR:
+        arr = np.where(np.isfinite(arr) & (arr < 0.0), np.float32(0.0), arr)
+        return np.where(
+            np.isfinite(arr) & (arr > LIMITE_MAX_RADIACAO_SOLAR_WM2),
+            np.float32(np.nan),
+            arr,
+        )
+    return arr
 
 
 class HttpxRangeFs:
@@ -369,12 +389,11 @@ async def coletar_dia_open_meteo(
                 return None
             vars_enc = sorted(matrizes.keys())
 
-            n_t_real = min(m.shape[1] for m in matrizes.values())
-            valid_usados = (
-                valid_dts_all[1 : 1 + n_t_real]
-                if n_t_real == len(valid_dts_all) - 1
-                else valid_dts_all[:n_t_real]
-            )
+            # Índice 0 de todo arquivo `.om` em `data_run/` ancora sempre em `valid_dts_all[0]`;
+            # variáveis de intervalo (ex.: chuva/radiação com N-1 passos) recebem NaN no passo final
+            # em vez de deslocar todos os timestamps em +1 passo (bug off-by-1 corrigido).
+            n_t_real = min(n_passos_alvo, max(m.shape[1] for m in matrizes.values()))
+            valid_usados = valid_dts_all[:n_t_real]
 
             lead_h_list = [
                 round((dt_v - ref_dt).total_seconds() / 3600.0) for dt_v in valid_usados
@@ -405,9 +424,13 @@ async def coletar_dia_open_meteo(
             }
 
             for var, mat in matrizes.items():
-                vec = np.ascontiguousarray(mat[:, :n_t_real]).ravel()
-                if var in ("precipitation", "rain", "showers"):
-                    vec = np.where(np.isfinite(vec) & (vec < 0), np.float32(0.0), vec)
+                if mat.shape[1] < n_t_real:
+                    cheia = np.full((n_cel, n_t_real), np.nan, dtype=np.float32)
+                    cheia[:, : mat.shape[1]] = mat
+                    vec = cheia.ravel()
+                else:
+                    vec = np.ascontiguousarray(mat[:, :n_t_real]).ravel()
+                vec = sanitizar_variavel_open_meteo(var, vec)
                 colunas[var] = pl.Series(vec, dtype=pl.Float32)
 
             return pl.DataFrame(colunas), lat_h, vars_enc, bytes_run

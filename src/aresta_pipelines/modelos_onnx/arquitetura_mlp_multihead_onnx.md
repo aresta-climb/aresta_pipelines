@@ -57,7 +57,7 @@ Todos os novos modelos são avaliados sob o protocolo oficial anti-vazamento **V
 | **`consenso_secagem_v1_mlp_onnx.onnx`** | `220,5 KB` | `5,185 ms` *(7d × 3h)* | `WN3`, `AICON`, `UKMO`, `WN3+IFS+GFS` | Vence `LightGBM`/`XGBoost` em `6/6` variáveis (`T = 1,135 °C`, `VPD = 0,2629 kPa`, `-24,7%` em `|Δz|≥400 m`). |
 | **`consenso_chuva_6h_v1_mlp_onnx.onnx`** | `313,2 KB` | `0,260 ms` | `WN3`, `AIFS`, `IFS+ICON+GFS`, `WN3+IFS+ICON` | `BSS ≥ 2 mm = 0,2682` (`+10,1 pp` vs Atual); `WN3 = NaN` vence `XGBoost SEM WN3` (`0,2333` vs `0,2304`). |
 | **`consenso_chuva_24h_v1_mlp_onnx.onnx`** | `295,3 KB` | `0,218 ms` | `WN3`, `AIFS`, `IFS+ICON+GFS`, `WN3+IFS+ICON` | `BSS ≥ 2 mm = 0,4108` (vence `XGBoost COM WN3` em `D0..D-4`, `+7,4 pp` vs Atual). |
-| **`mlp_raios_multihead_7d_v1.onnx`** *(em refresh v2)* | `374,8 KB` | `0,280 ms` | `UKMO`, `ARPEGE`, `CMA` *(v2 expandirá p/ `WN3`)* | `AUC = 0,9203` (`D0 06h`) a `0,8471` (`D-7`) nos `32` picos públicos. |
+| **`mlp_raios_multihead_7d_v2.onnx`** | `403,2 KB` | `0,317 ms` | `WN3`, `ECMWF`, `ICON`, `WN3+ICON+GFS` | `AUC 0,8913 / BSS +33,4% / ECE 0,0025`; sob `WN3=NaN`: `+29,2%` (`+29,9 pp` vs `v1`, **`0` violações** vs `1.561` na `v1`). |
 
 ### Por que a família `MLP Multi-Head ONNX` superou `XGBoost` e `LightGBM` neste domínio?
 

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from tests.validador_fichas_tecnicas import (
     DOCUMENTOS_ARQUITETURA_ONNX,
+    FICHAS_OBRIGATORIAS_CONSENSO,
     FICHAS_OBRIGATORIAS_GOLDEN_SET,
     validar_ficha_tecnica,
     validar_fichas_repositorio,
@@ -41,6 +42,7 @@ def test_validador_rejeita_ficha_ausente_sem_secoes_ou_com_ascii_art(tmp_path: P
 def test_todas_as_fichas_tecnicas_e_arquitetura_onnx_estao_conformes():
     raiz = Path(__file__).resolve().parents[1]
     assert len(FICHAS_OBRIGATORIAS_GOLDEN_SET) == 9
+    assert len(FICHAS_OBRIGATORIAS_CONSENSO) == 3
     assert len(DOCUMENTOS_ARQUITETURA_ONNX) == 1
     erros = validar_fichas_repositorio(raiz)
     assert erros == [], "Fichas técnicas ou docs arquiteturais inválidos:\n" + "\n".join(erros)

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Produz os produtos areais calibrados individuais (`inpe_merge_calibrado_v1`, `pardig_nrt_calibrado_v1`), a fusão multi-fonte `combinado_areal_0p10_v1` treinada em validação cruzada espacial 5-Fold sem vazamento, e a estimativa pontual `combinado_hibrido_v1` com probabilidades calibradas de chuva.
+Produz os produtos areais calibrados individuais (`inpe_merge_calibrado_v1`, `pardig_nrt_calibrado_v1`), a fusão multi-fonte unificada `combinado_areal_0p10_v2` via `MLP Residual Multi-Head ONNX` sem vazamento, e a estimativa pontual `combinado_hibrido_v2` com probabilidades calibradas de chuva.
 
 ## Requirements
 
@@ -20,20 +20,27 @@ O sistema SHALL gerar `inpe_merge_calibrado_v1` e `pardig_nrt_calibrado_v1` usan
 - **WHEN** `inpe_merge_calibrado_v1` é gerado em validação cruzada 5-Fold sobre `combinado_pontual_v1`
 - **THEN** o viés multiplicativo regional (de `-43%` no Norte a `-15%` no Sul) SHALL convergir para a faixa `[0,95×; 1,05×]` mantendo `0,0 mm` mapeado em `0,0 mm`
 
-### Requirement: Fusão areal causal 5-Fold em combinado_areal_0p10_v1
-O sistema SHALL construir `combinado_areal_0p10_v1` nas escalas `1 h`, `6 h` e `24 h` com particionamento `GroupKFold(5)` por blocos espaciais `0,5° × 0,5°` (~55 km) usando `XGBoost Two-Stage Hurdle Causal (t-1, t)` sobre `INPE MERGE + PARDIG-NRT + GOES-19 GLM`, fornecendo um fallback `Satélite Puro Causal (PARDIG + IMERG + GLM)` quando `INPE MERGE` estiver indisponível e um exportador opcional para `MLP Residual ONNX` em CPU.
+### Requirement: Fusão areal unificada v2 em combinado_areal_0p10_v2 via MLP Multi-Head ONNX
+O sistema SHALL construir `combinado_areal_0p10_v2` em `6 h` e `24 h` com um único artefato `MLP Residual Multi-Head ONNX` (`opset 17`, sem `XGBoost` nem `PyTorch` em produção) recebendo `18` entradas causais puras (sem `sin_doy/cos_doy`), com máscara `IsNaN`, *Temperature Scaling* e fator de Jensen condicionais a `IsNaN(merge_mm)` e restrições físicas (`chuva_mm >= 0`, `0 <= p10 <= p2 <= p02 <= 1`) embutidas no grafo.
 
-#### Scenario: Predições históricas estritamente fora da amostra e probabilidades calibradas
-- **WHEN** `combinado_areal_0p10_v1` é materializado para avaliação de modelos de previsão
-- **THEN** cada observação SHALL conter a lâmina estimada `chuva_mm` e as probabilidades calibradas `prob_chuva_0p2mm`, `prob_chuva_2mm` e `prob_chuva_10mm` obtidas estritamente no fold onde o bloco espacial de `0,5°` ficou oculto no treino
+#### Scenario: Predições históricas fora da amostra e invariantes no grafo ONNX
+- **WHEN** `combinado_areal_0p10_v2` é materializado via validação cruzada 5-Fold (Espaço-Temporal `±2 d` para auditoria e Espacial `0,5°` para OOF completo)
+- **THEN** cada observação SHALL conter `chuva_mm`, `prob_chuva_0p2mm`, `prob_chuva_2mm`, `prob_chuva_10mm` e `modo_fusao = "mlp_residual_onnx_v2"` satisfazendo `0 <= p10 <= p2 <= p02 <= 1`, `chuva_mm >= 0` e zero valores `NaN`/`Inf`
 
-#### Scenario: Acionamento do fallback Satélite Puro com observabilidade
-- **WHEN** o produto `INPE MERGE` está indisponível para um intervalo em execução operacional
-- **THEN** o sistema SHALL acionar o modelo `Satélite Puro Causal`, registrar o modo de contingência na coluna `modo_fusao` e reportar o acionamento ao Sentry
+#### Scenario: Resiliência nativa a queda de INPE MERGE ou PARDIG-NRT no mesmo arquivo `.onnx`
+- **WHEN** `INPE MERGE` está indisponível (`merge_mm = NaN` e `merge_lag1_mm = NaN`) ou `PARDIG-NRT` apresenta lacuna HTTP 404 (`pardig_mm = NaN`) em inferência operacional
+- **THEN** o mesmo arquivo `combinado_areal_v2_mlp_onnx.onnx` SHALL processar o lote via `onnxruntime` CPU sem trocar de modelo, registrando `modo_fusao = "mlp_onnx_v2_sem_merge"` quando `INPE MERGE` estiver ausente e reportando o aviso ao Sentry
+
+### Requirement: Alinhamento íntegro de `GOES-19 GLM` em todas as estações públicas e lags contíguos `t - 6 h`
+O orquestrador do Golden Set v2 SHALL calcular `GOES-19 GLM` geodésico (`<= 25 km`) para todos os alvos públicos (`INMET`, `CEMADEN` e `32` picos, zero `residencia_camera`), preservar `NaN` autêntico em blocos `6 h` incompletos e calcular lags `t - 6 h` sobre a grade temporal contígua antes do join com as estações.
+
+#### Scenario: Estação com lacuna de vários dias não recebe lag de data antiga
+- **WHEN** uma estação válida registra leituras no dia `D` e volta a operar apenas no dia `D + 3`
+- **THEN** as colunas `*_lag1_*` no primeiro bloco do dia `D + 3` SHALL refletir exatamente o bloco `t - 6 h` da grade satelital contígua (ou `NaN` se o satélite esteve incompleto), nunca o bloco do dia `D`
 
 ### Requirement: Refinamento pontual em combinado_hibrido_v1
-O sistema SHALL gerar `combinado_hibrido_v1` separadamente sobre `combinado_areal_0p10_v1` e `combinado_pontual_v1` utilizando `Residual Kriging / IDW` com decaimento exponencial (`L ≈ 5,5 km`, efeito pepita `53%`), garantindo avaliação estritamente *leave-station-out* nas estações e estimativa sem degradação para os 32 picos públicos com `chuva_mm`, `prob_chuva_0p2mm`, `prob_chuva_2mm` e `prob_chuva_10mm`.
+O sistema SHALL gerar `combinado_hibrido_v2` separadamente sobre `combinado_areal_0p10_v2` e `combinado_pontual_v1` utilizando `Residual Kriging / IDW` (`L = 5,5 km`, efeito pepita `53%`), garantindo avaliação *leave-station-out* nas estações públicas e estimativa para os `32` picos públicos com `chuva_mm`, `prob_chuva_0p2mm`, `prob_chuva_2mm` e `prob_chuva_10mm`.
 
 #### Scenario: Pico sem pluviômetro próximo (distância superior a 10 km)
 - **WHEN** o pluviômetro limpo mais próximo ao pico está a mais de `10 km` de distância
-- **THEN** o peso residual do `combinado_hibrido_v1` SHALL encolher suavemente até convergir para `combinado_areal_0p10_v1` sem degradar o erro absoluto médio
+- **THEN** o peso residual do `combinado_hibrido_v2` SHALL encolher suavemente até convergir para `combinado_areal_0p10_v2` sem degradar o erro absoluto médio

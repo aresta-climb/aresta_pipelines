@@ -38,6 +38,8 @@ Este repositório segue integralmente o [AGENTS.md](AGENTS.md):
   - `coletores/`: coletores idempotentes e retomáveis em Parquet (`zstd`), além de `weathernext3_bq.py` para auditoria `dryRun` do BigQuery.
   - `auditoria/`: inventário e validação de sanidade física via **DuckDB** (`resumo_base.py`).
   - `orquestrador.py`: execução do piloto de 1 dia e do download completo retomável na ordem priorizada por retenção (`Open-Meteo` dos dias mais antigos aos mais novos → `INMET`/`CEMADEN` → `PARDIG-NRT` → `WeatherNext 3`).
+  - `observacoes/`: limpeza QC de pluviômetros (`inmet_limpo_v1`, `cemaden_limpo_v1`, `combinado_pontual_v1`), calibração satelital (`inpe_merge_calibrado_v1`, `pardig_nrt_calibrado_v1`), fusão areal 5-Fold (`combinado_areal_0p10_v1`), krigagem residual (`combinado_hibrido_v1`), `raios_glm_horario_v1` e fichas técnicas co-locadas (`*.md`).
+  - `raios/`: previsão probabilística multi-modelo de raios até 7 dias (`6–168 h` em turnos BRT + dia inteiro `06h–18h`) via **`MLP Residual Multi-Head ONNX`** (`~378 KB`, `106` features de `11` fontes com máscara `NaN` e *Temperature Scaling*), classificador calibrado de UX (4 níveis + *alpine start*) e ficha técnica co-locada (`mlp_raios_multihead_7d_v1.md`).
   - `fakes/`: servidor HTTP/Range determinístico e cliente BigQuery fake usados apenas em testes.
 - `scripts/`:
   - `piloto_recorte_a.py`: teste-piloto de 1 dia em todas as fontes + validação DuckDB.

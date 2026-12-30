@@ -21,6 +21,10 @@ FICHAS_OBRIGATORIAS_GOLDEN_SET: tuple[str, ...] = (
     "mlp_residual_onnx_v1",
 )
 
+FICHAS_OBRIGATORIAS_RAIOS: tuple[str, ...] = (
+    "mlp_raios_multihead_7d_v1",
+)
+
 SECOES_MINIMAS_OBRIGATORIAS: tuple[tuple[str, str], ...] = (
     ("Objetivo", r"(?im)^##\s+Objetivo\b"),
     ("Fontes de Entrada", r"(?im)^##\s+Fontes de Entrada\b"),
@@ -48,9 +52,12 @@ def validar_ficha_tecnica(caminho: Path) -> list[str]:
 
 
 def validar_fichas_repositorio(raiz_repo: Path) -> list[str]:
-    """Audita todas as Fichas Técnicas co-locadas em `src/aresta_pipelines/observacoes/`."""
-    pasta = raiz_repo / "src" / "aresta_pipelines" / "observacoes"
+    """Audita todas as Fichas Técnicas co-locadas em `observacoes/` e `raios/`."""
+    pasta_obs = raiz_repo / "src" / "aresta_pipelines" / "observacoes"
+    pasta_raios = raiz_repo / "src" / "aresta_pipelines" / "raios"
     erros: list[str] = []
     for identificador in FICHAS_OBRIGATORIAS_GOLDEN_SET:
-        erros.extend(validar_ficha_tecnica(pasta / f"{identificador}.md"))
+        erros.extend(validar_ficha_tecnica(pasta_obs / f"{identificador}.md"))
+    for identificador in FICHAS_OBRIGATORIAS_RAIOS:
+        erros.extend(validar_ficha_tecnica(pasta_raios / f"{identificador}.md"))
     return erros

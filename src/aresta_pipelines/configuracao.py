@@ -45,6 +45,8 @@ URL_OPENMETEO_S3 = "https://openmeteo.s3.amazonaws.com"
 URL_PARDIG_NRT_BASE = "https://storage.googleapis.com/pardig_1/NRT/zarr/2026_to_present"
 URL_GOES19_S3 = "https://noaa-goes19.s3.amazonaws.com"
 URL_INPE_MERGE_HOURLY = "https://ftp.cptec.inpe.br/modelos/tempo/MERGE/GPM/HOURLY"
+URL_CPTEC_WRF_7KM_POS = "https://ftp.cptec.inpe.br/modelos/tempo/WRF/ams_07km/recortes/pos"
+URL_CPTEC_MONAN_10KM = "https://dataserver.cptec.inpe.br/dataserver_modelos/monan/10km/brutos"
 
 # WeatherNext 3 (BigQuery + GCS Zarr v3 sem Requester Pays)
 PROJETO_GCP_WEATHERNEXT = "app-escalada-croquis"

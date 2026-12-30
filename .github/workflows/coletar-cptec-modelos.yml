@@ -1,0 +1,48 @@
+# SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
+# SPDX-License-Identifier: MPL-2.0
+
+name: Coletar CPTEC/INPE WRF 7 km e MONAN 10 km para R2 v2
+
+on:
+  schedule:
+    # 07:30 UTC (WRF 7km 00Z + MONAN 10km 00Z), 08:30 UTC (retry), 18:30 UTC (MONAN 10km 12Z) e 19:30 UTC (retry)
+    - cron: "30 7,8,18,19 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coletar-cptec-modelos
+  cancel-in-progress: false
+
+jobs:
+  coletar-cptec:
+    name: Coletar CPTEC WRF 7 km (.idx+Range) e MONAN 10 km (HDF5 sub-chunk)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PYTHONPATH: "."
+      R2_DINAMICO_ACCOUNT_ID: ${{ secrets.R2_DINAMICO_ACCOUNT_ID }}
+      R2_DINAMICO_ACCESS_KEY_ID: ${{ secrets.R2_DINAMICO_ACCESS_KEY_ID }}
+      R2_DINAMICO_SECRET_ACCESS_KEY: ${{ secrets.R2_DINAMICO_SECRET_ACCESS_KEY }}
+      R2_BUCKET_HISTORICO: ${{ secrets.R2_BUCKET_HISTORICO }}
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+      SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Instalar uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Instalar dependências
+        run: uv sync --frozen --no-dev
+
+      - name: Executar ciclo incremental CPTEC/INPE
+        run: uv run python -u scripts/coletar_cptec_modelos_producao.py

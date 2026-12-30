@@ -2,7 +2,7 @@
 
 Pipelines locais em Python (licença **MPL-2.0**, repositório público) para baixar, armazenar em **Parquet comprimido (`zstd`)** e avaliar a qualidade histórica de todos os modelos de previsão meteorológica relevantes para o **Aresta Climb** antes da evolução do pipeline de produção e da calibração dos pesos do consenso de chuva e secagem de rocha.
 
-> **Privacidade e versionamento:** Toda a pasta `dados/` (Parquet, ZIPs, CSVs brutos, cadastros e relatórios locais) é ignorada no `.gitignore` e **nunca** é enviada ao GitHub. Registros privados do tipo `residencia_camera` jamais são consultados, logados ou versionados.
+> **Privacidade e versionamento:** Toda a pasta `dados/` (Parquet, ZIPs, CSVs brutos, cadastros e relatórios locais) é ignorada no `.gitignore` e **nunca** é enviada ao GitHub. Já os **`5` modelos ONNX de produção** (`1,52 MB` no total, treinados exclusivamente sobre estações e picos públicos) são versionados diretamente em [`modelos/`](modelos/) e auditados em CPU no CI (`tests/validador_modelos_onnx_test.py`). Registros privados do tipo `residencia_camera` jamais são consultados, logados ou versionados.
 
 ## Engenharia e Governança
 
@@ -12,7 +12,7 @@ Este repositório segue integralmente o [AGENTS.md](AGENTS.md):
 - **Espelhamento 1:1** (`modulo.py` ↔ `modulo_test.py`) em `src/aresta_pipelines/` e `tests/`.
 - **100% de cobertura comportamental** exigida em `pyproject.toml` (`pytest --cov=aresta_pipelines --cov=tests --cov-fail-under=100`).
 - **Proibição de mocks** (`unittest.mock`, `MagicMock`, `patch`, `monkeypatch` mutável) e de `except` genéricos silenciosos (auditado por AST em `tests/governanca_testes_test.py`), utilizando bibliotecas de **Fakes determinísticos** (`src/aresta_pipelines/fakes/`) testadas em `*_fake_test.py`.
-- **OpenSpec (`openspec/`)**: toda nova camada de dataset ou modelo (como `openspec/changes/golden-set-v2-mlp-onnx/`) é especificada antes da implementação e documentada por **Fichas Técnicas em Markdown** legíveis por humanos co-locadas junto aos módulos em `src/aresta_pipelines/` (e copiadas para as pastas de saída em `dados/`), além do guia arquitetural da família ONNX ([`arquitetura_mlp_multihead_onnx.md`](src/aresta_pipelines/modelos_onnx/arquitetura_mlp_multihead_onnx.md)).
+- **OpenSpec (`openspec/`)**: toda nova camada de dataset ou modelo é especificada antes da implementação e documentada por **Fichas Técnicas em Markdown** legíveis por humanos co-locadas junto aos módulos em `src/aresta_pipelines/` (e replicadas em [`modelos/`](modelos/) e `dados/`), além do guia arquitetural da família ONNX ([`arquitetura_mlp_multihead_onnx.md`](src/aresta_pipelines/modelos_onnx/arquitetura_mlp_multihead_onnx.md)).
 - **Observabilidade no Sentry**: todas as falhas de produção e CLI são reportadas ao projeto Sentry `aresta_pipelines` (`SENTRY_DSN`), roteadas automaticamente para Issues neste repositório pelo `aresta-alertas-worker`.
 
 ## Fontes de Dados do Recorte A (`2026-09-01` a `2026-12-27`)
@@ -47,6 +47,11 @@ Este repositório segue integralmente o [AGENTS.md](AGENTS.md):
   - `piloto_recorte_a.py`: teste-piloto de 1 dia em todas as fontes + validação DuckDB.
   - `validar_piloto.py`: audita os Parquets já gravados no piloto via DuckDB.
   - `baixar_recorte_a.py`: download completo retomável do Recorte A.
+- `modelos/` (**versionado no Git — `1,52 MB` total, auditado em CPU no CI**):
+  - `catalogo_modelos.json` e `README.md`: inventário oficial com hashes `SHA-256` e contratos de entrada/saída;
+  - `golden_set_v2/combinado_areal_v2_mlp_onnx.onnx` (`287,3 KB`) + manifesto + Ficha Técnica + guia ONNX;
+  - `consenso_v1/{consenso_secagem_v1,consenso_chuva_6h_v1,consenso_chuva_24h_v1}_mlp_onnx.onnx` (`829,1 KB` total) + manifestos + Fichas Técnicas + guia ONNX;
+  - `previsao_raios_v2/mlp_raios_multihead_7d_v2.onnx` (`403,2 KB`) + manifesto + métricas 5-Fold + Ficha Técnica + guia ONNX.
 - `dados/` (**local apenas — ignorado no Git**):
   - `brutos/{inmet,cemaden_manual,catalogos,grades_estaticas}/`
   - `parquet/{malha,observacoes,previsoes}/`

@@ -10,7 +10,7 @@ context: |
 
   IMPORTANTE: Você DEVE seguir rigorosamente os princípios de engenharia definidos no arquivo `AGENTS.md` na raiz do repositório.
   Todo arquivo `.py`, `.yml`, `.yaml` (incluindo `.openspec.yaml`) e `.toml` criado no repositório DEVE conter cabeçalho SPDX `MPL-2.0` nas 5 primeiras linhas (validado em CI por `tests/validador_cabecalhos_spdx_test.py`).
-  Privacidade estrita: este repositório é público — jamais versionar `dados/`, arquivos binários/Parquet, credenciais ou dados privados (`residencia_camera`).
+  Privacidade estrita: este repositório é público — jamais versionar `dados/`, arquivos `.parquet`/brutos, credenciais, caminhos locais ou dados privados (`residencia_camera`); modelos compactos `.onnx` treinados em pontos públicos são versionados em `modelos/`.
 
 rules:
   proposal:

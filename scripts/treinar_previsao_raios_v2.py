@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from aresta_pipelines.configuracao import DIR_DADOS
+from aresta_pipelines.configuracao import DIR_DADOS, DIR_MODELOS
 from aresta_pipelines.modelos_onnx.nucleo_mlp_onnx import gerar_splits_espaco_temporais
 from aresta_pipelines.producao.r2_sigv4 import executar_com_guarda_sentry
 from aresta_pipelines.raios.avaliacao_raios_5fold import (
@@ -32,7 +32,7 @@ from aresta_pipelines.raios.modelo_mlp_onnx import (
 
 SERVICO_SENTRY_RAIOS_V2 = "aresta-pipelines-treinar-raios-v2"
 DATASET_PADRAO = DIR_DADOS / "parquet" / "raios_treino_6h_7d_v2.parquet"
-DIR_MODELO_PADRAO = DIR_DADOS / "modelos" / "previsao_raios_v2"
+DIR_MODELO_PADRAO = DIR_MODELOS / "previsao_raios_v2"
 
 
 def _executar_cli() -> None:

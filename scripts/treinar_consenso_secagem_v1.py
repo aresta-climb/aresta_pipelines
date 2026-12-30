@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from aresta_pipelines.configuracao import DIR_DADOS
+from aresta_pipelines.configuracao import DIR_DADOS, DIR_MODELOS
 from aresta_pipelines.consenso.consenso_secagem_onnx import (
     exportar_consenso_secagem_para_onnx,
     forward_consenso_secagem_numpy,
@@ -28,7 +28,7 @@ from aresta_pipelines.modelos_onnx.nucleo_mlp_onnx import auditar_artefato_onnx
 from aresta_pipelines.producao.r2_sigv4 import executar_com_guarda_sentry
 
 DATASET_PADRAO = DIR_DADOS / "parquet" / "consenso_secagem_v1_3h.parquet"
-DIR_SAIDA_PADRAO = DIR_DADOS / "modelos" / "consenso_v1"
+DIR_SAIDA_PADRAO = DIR_MODELOS / "consenso_v1"
 PASTA_CONSENSO = Path(__file__).resolve().parents[1] / "src" / "aresta_pipelines" / "consenso"
 GUIA_ONNX = Path(__file__).resolve().parents[1] / "src" / "aresta_pipelines" / "modelos_onnx" / "arquitetura_mlp_multihead_onnx.md"
 

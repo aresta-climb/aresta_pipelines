@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
 # SPDX-License-Identifier: MPL-2.0
 
-"""Entrypoint CLI idempotente para construir o Golden Set de Observações v1 (Fases A e B)."""
+"""Entrypoint CLI idempotente para construir o Golden Set de Observações v2 (`MLP ONNX`)."""
 
 from __future__ import annotations
 
@@ -19,17 +19,17 @@ from aresta_pipelines.configuracao import (
 )
 from aresta_pipelines.observacoes.orquestrador_observacoes import (
     ConfiguracaoGoldenSet,
-    construir_golden_set_v1,
+    construir_golden_set_v2,
 )
 from aresta_pipelines.producao.r2_sigv4 import executar_com_guarda_sentry
 
 
 def _executar_cli() -> None:
     parser = argparse.ArgumentParser(
-        description="Constrói os 8+2 datasets do Golden Set Observacional v1 (Chuva, Secagem e Raios)."
+        description="Constrói o Golden Set Observacional v2 (Chuva, Secagem e Raios) via MLP Multi-Head ONNX."
     )
-    parser.add_argument("--sem-onnx", action="store_true", help="Pula a exportação opcional da MLP ONNX.")
-    parser.add_argument("--estimadores-xgb", type=int, default=120, help="Número de árvores do XGBoost Hurdle.")
+    parser.add_argument("--dim-oculta", type=int, default=128, help="Dimensão oculta da MLP Residual ONNX.")
+    parser.add_argument("--epocas", type=int, default=35, help="Épocas de treino da MLP ONNX v2.")
     args = parser.parse_args()
 
     inicio_utc = datetime(
@@ -43,13 +43,13 @@ def _executar_cli() -> None:
         dir_observacoes=DIR_PARQUET_OBSERVACOES,
         caminho_pontos=DIR_PARQUET_MALHA / "pontos_recorte_a.parquet",
         dir_saida_datasets=DIR_DADOS / "parquet" / "observacoes_limpas",
-        dir_saida_modelos=DIR_DADOS / "modelos" / "golden_set_v1",
+        dir_saida_modelos=DIR_DADOS / "modelos" / "golden_set_v2",
         inicio_utc=inicio_utc,
         fim_utc=fim_utc,
-        n_estimadores_xgb=args.estimadores_xgb,
-        exportar_onnx=not args.sem_onnx,
+        dim_oculta_onnx=args.dim_oculta,
+        epocas_onnx=args.epocas,
     )
-    resumo = construir_golden_set_v1(cfg)
+    resumo = construir_golden_set_v2(cfg)
     print(json.dumps(resumo, indent=2, ensure_ascii=False, default=str))
 
 
@@ -57,8 +57,8 @@ def main() -> None:
     executar_com_guarda_sentry(
         _executar_cli,
         dsn=os.environ.get("SENTRY_DSN"),
-        servico="aresta-pipelines-golden-set",
-        contexto="cli_construir_golden_set_v1",
+        servico="aresta-pipelines-golden-set-v2",
+        contexto="cli_construir_golden_set_v2",
     )
 
 

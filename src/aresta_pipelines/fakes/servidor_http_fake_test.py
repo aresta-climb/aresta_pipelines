@@ -73,8 +73,13 @@ def test_servidor_http_fake_suporta_get_head_range_sufixo_404_e_falhas_programad
             assert r_429.headers["retry-after"] == "65"
             assert b"Minutely" in r_429.content
 
-    assert len(srv.requisicoes) == 8
-    assert len(srv.cabecalhos_requisicoes) == 8
+            srv.registrar("/post-teste", b'{"ok":true}', "application/json")
+            r_post = cli.post(f"{srv.url_base}/post-teste", content=b"payload-teste")
+            assert r_post.status_code == 200
+
+    assert len(srv.requisicoes) == 9
+    assert len(srv.cabecalhos_requisicoes) == 9
+    assert srv.corpos_post == [("/post-teste", b"payload-teste")]
     assert any(
         path == "/arquivo.bin" and hdrs.get("x-teste-header") == "valor-ok"
         for path, hdrs in srv.cabecalhos_requisicoes

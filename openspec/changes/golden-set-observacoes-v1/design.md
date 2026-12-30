@@ -10,7 +10,7 @@ Veja [proposal.md](proposal.md) para a motivação e escopo. O repositório `are
 - Construir pipeline modular, idempotente e determinístico em `src/aresta_pipelines/observacoes/` gerando os **8 datasets de chuva** (`inmet_limpo_v1`, `cemaden_limpo_v1`, `combinado_pontual_v1`, `google_pardig`, `nasa_imerg_late`, `inpe_merge` + `inpe_merge_calibrado_v1` + `pardig_nrt_calibrado_v1`, `combinado_areal_0p10_v1` e `combinado_hibrido_v1`), a camada de **secagem INMET** e **`raios_glm_horario_v1`**.
 - Garantir **zero vazamento espacial** usando `GroupKFold(5)` por blocos de `0,5° × 0,5°` (~55 km) em todas as calibrações e fusões ML, e *leave-station-out* estrito no `combinado_hibrido_v1`.
 - Viabilizar execução rápida em **CPU** (tanto em lote quanto nos 32 picos) via **`XGBoost Two-Stage Hurdle Causal`** (`~4,4 MB`, `21 ms/10k`, `0,76 ms/32 picos`) e exportador opcional **`MLP Residual ONNX`** (`~321 KB`, `0,085 ms/32 picos`).
-- Documentar cada dataset e modelo com uma **Ficha Técnica em Markdown** legível por humanos em `docs/fichas_tecnicas/`.
+- Documentar cada dataset e modelo com uma **Ficha Técnica em Markdown** legível por humanos co-locada em `src/aresta_pipelines/observacoes/<identificador>.md` e copiada automaticamente junto aos arquivos de saída em `dados/`.
 
 **Non-Goals:**
 - Comparar ou tunar os modelos de previsão da Fase C (próxima change OpenSpec após fechar o Golden Set).
@@ -38,7 +38,7 @@ flowchart TD
     subgraph Saida["Saidas Locais (gitignored) + Docs Versionados"]
         S1["dados/parquet/observacoes_limpas/ (8+2 datasets zstd)"]
         S2["dados/modelos/golden_set_v1/ (.json, .ubj, .onnx)"]
-        S3["docs/fichas_tecnicas/*.md (versionado no Git)"]
+        S3["src/aresta_pipelines/observacoes/*.md (fichas co-locadas no Git + copiadas para dados/)"]
     end
 
     B1 --> M1

@@ -33,6 +33,16 @@ dependencies = [
     "zstandard>=0.23.0",
 ]
 
+[project.optional-dependencies]
+ml = [
+    "scikit-learn>=1.6.0",
+    "xgboost>=2.1.0",
+]
+onnx = [
+    "onnx>=1.17.0",
+    "onnxruntime>=1.21.0",
+]
+
 [dependency-groups]
 dev = [
     "pytest>=8.3.0",

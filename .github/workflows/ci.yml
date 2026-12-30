@@ -26,7 +26,7 @@ jobs:
           enable-cache: true
 
       - name: Instalar dependências
-        run: uv sync --frozen
+        run: uv sync --frozen --extra ml --extra onnx
 
       - name: Executar testes comportamentais e guardiões de arquitetura (100% cobertura)
         run: uv run pytest --cov=aresta_pipelines --cov=tests --cov-report=term-missing

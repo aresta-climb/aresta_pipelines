@@ -25,6 +25,7 @@ from aresta_pipelines.producao.coletor_ensembles_open_data import (
     coalescer_faixas_bytes,
     coletar_aigefs_open_data,
     coletar_ecmwf_cape_open_data,
+    coletar_ecmwf_ifs_ens_12z_open_data,
     coletar_fonte_ensemble_open_data,
     coletar_gefs_cape_open_data,
     coletar_ukmo_mogreps_open_data,
@@ -56,6 +57,7 @@ def test_utilitarios_de_indice_e_ciclos_open_data():
         "ncep_aigefs025",
         "ncep_gefs025_cape",
         "ecmwf_ifs025_ensemble_cape",
+        "ecmwf_ifs025_ensemble_12z",
         "ukmo_global_ensemble_20km",
     )
     agora = datetime(2026, 12, 29, 14, 30, tzinfo=UTC)
@@ -436,3 +438,123 @@ def test_despachante_coletar_fonte_ensemble_open_data_roteia_fontes_e_rejeita_de
 
     with pytest.raises(ValueError, match="Fonte ensemble Open Data desconhecida"):
         asyncio.run(coletar_fonte_ensemble_open_data("modelo_inexistente", 0, [], [], r2))
+
+
+def test_coletar_ecmwf_ifs_ens_12z_open_data_diferencia_acumulados_e_filtra_apenas_12z():
+    srv = ServidorHttpFake()
+    r2 = ClienteR2Fake()
+    # Mesmo às 21:00 UTC (ciclo 18Z já passou), deve selecionar exclusivamente o ciclo 12Z!
+    agora = datetime(2026, 12, 29, 21, 0, tzinfo=UTC)
+    init_dt = datetime(2026, 12, 29, 12, 0, tzinfo=UTC)
+    init_ts = int(init_dt.timestamp())
+
+    def _montar_arquivo_ecmwf(msgs: list[tuple[dict[str, str], np.ndarray]]) -> tuple[bytes, bytes]:
+        buf = bytearray()
+        linhas = []
+        for meta_m, arr in msgs:
+            off = len(buf)
+            b = gerar_grib2_inpe_merge_bytes(arr, lat_ini=-23.0, lon_ini_360=-45.0, passo=0.5)
+            buf.extend(b)
+            linhas.append(json.dumps({**meta_m, "_offset": off, "_length": len(b)}))
+        return bytes(buf), ("\n".join(linhas) + "\n").encode("utf-8")
+
+    # Registra ciclo 18Z também para provar que NÃO é escolhido (apenas 12Z!)
+    g18, i18 = _montar_arquivo_ecmwf([({"param": "2t", "type": "pf", "number": "1"}, np.full((9, 9), 300.0))])
+    srv.registrar("/20261229/18z/ifs/0p25/enfo/20261229180000-6h-enfo-ef.grib2", g18)
+    srv.registrar("/20261229/18z/ifs/0p25/enfo/20261229180000-6h-enfo-ef.index", i18, "text/plain")
+
+    # Passos 0h, 3h, 6h do ciclo 12Z com membros pf fora de ordem (2 antes de 1!) + controle oper-fc
+    # tp acumulado em metros (0 -> 0.002 -> 0.005 para pf1 => incrementos 0, 2 mm, 3 mm; 0 -> 0.004 -> 0.014 para pf2 => 0, 4 mm, 10 mm)
+    # ssrd acumulado em J/m² (passo 3h = 10800 s -> 3.24e6 J/m² = 300 W/m²; passo 6h com spike > 1400 W/m² no pf2 -> NaN!)
+    dados_pf = {
+        0: {
+            "2": {"tp": 0.0, "2t": 295.15, "2d": 290.15, "10u": 3.0, "10v": 4.0, "ssrd": 0.0},
+            "1": {"tp": 0.0, "2t": 293.15, "2d": 288.15, "10u": 0.0, "10v": 0.0, "ssrd": 0.0},
+        },
+        3: {
+            "2": {"tp": 0.004, "2t": 297.15, "2d": 291.15, "10u": 3.0, "10v": 4.0, "ssrd": 3_240_000.0},
+            "1": {"tp": 0.002, "2t": 295.15, "2d": 289.15, "10u": 0.0, "10v": 0.0, "ssrd": 5_400_000.0},
+        },
+        6: {
+            "2": {"tp": 0.014, "2t": 299.15, "2d": 292.15, "10u": 3.0, "10v": 4.0, "ssrd": 25_000_000.0},
+            "1": {"tp": 0.005, "2t": 297.15, "2d": 290.15, "10u": 0.0, "10v": 0.0, "ssrd": 10_800_000.0},
+        },
+    }
+    for passo, mems in dados_pf.items():
+        msgs_ef: list[tuple[dict[str, str], np.ndarray]] = [
+            ({"param": "msl", "type": "pf", "number": "1"}, np.full((9, 9), 101325.0))
+        ]
+        for num, vals in mems.items():
+            for param, val in vals.items():
+                msgs_ef.append(({"param": param, "type": "pf", "number": num}, np.full((9, 9), val)))
+        g_ef, i_ef = _montar_arquivo_ecmwf(msgs_ef)
+        srv.registrar(f"/20261229/12z/ifs/0p25/enfo/20261229120000-{passo}h-enfo-ef.grib2", g_ef)
+        srv.registrar(f"/20261229/12z/ifs/0p25/enfo/20261229120000-{passo}h-enfo-ef.index", i_ef, "text/plain")
+
+        # Controle oper-fc presente nos passos 3 e 6 (ausente no passo 0 para testar ausência parcial)
+        if passo in (3, 6):
+            tp_c = 0.001 if passo == 3 else 0.002
+            ssrd_c = 4_320_000.0 if passo == 3 else 8_640_000.0
+            msgs_op = [
+                ({"param": "tp", "type": "fc"}, np.full((9, 9), tp_c)),
+                ({"param": "2t", "type": "fc"}, np.full((9, 9), 294.15)),
+                ({"param": "2d", "type": "fc"}, np.full((9, 9), 289.15)),
+                ({"param": "10u", "type": "fc"}, np.full((9, 9), 0.0)),
+                ({"param": "10v", "type": "fc"}, np.full((9, 9), 5.0)),
+                ({"param": "ssrd", "type": "fc"}, np.full((9, 9), ssrd_c)),
+            ]
+            g_op, i_op = _montar_arquivo_ecmwf(msgs_op)
+            srv.registrar(f"/20261229/12z/ifs/0p25/oper/20261229120000-{passo}h-oper-fc.grib2", g_op)
+            srv.registrar(f"/20261229/12z/ifs/0p25/oper/20261229120000-{passo}h-oper-fc.index", i_op, "text/plain")
+
+    pub = [PontoProducao("publico", -19.5, -43.5)]
+    cal = [PontoProducao("calibracao", -22.5, -43.0)]
+    with srv:
+        assert asyncio.run(
+            coletar_ecmwf_ifs_ens_12z_open_data(
+                0, pub, cal, r2, url_base=srv.url_base, passos_horas=(0, 3, 6), passo_sentinela=6, agora=datetime(2026, 12, 27, 0, 0, tzinfo=UTC), atraso_retry_s=0.01
+            )
+        )["status"] == "rodada_indisponivel"
+        assert asyncio.run(
+            coletar_ecmwf_ifs_ens_12z_open_data(
+                init_ts, pub, cal, r2, url_base=srv.url_base, passos_horas=(0, 3, 6), passo_sentinela=6, agora=agora, atraso_retry_s=0.01
+            )
+        )["status"] == "sem_rodada_nova"
+        assert asyncio.run(
+            coletar_ecmwf_ifs_ens_12z_open_data(
+                0, [], [], r2, url_base=srv.url_base, passos_horas=(0, 3, 6), passo_sentinela=6, agora=agora, atraso_retry_s=0.01
+            )
+        )["status"] == "sem_pontos"
+
+        # Passo 9 retorna 404 -> tolerado
+        r_ok = asyncio.run(
+            coletar_ecmwf_ifs_ens_12z_open_data(
+                0,
+                pub,
+                cal,
+                r2,
+                url_base=srv.url_base,
+                passos_horas=(0, 3, 6, 9),
+                passo_sentinela=6,
+                agora=agora,
+                atraso_retry_s=0.01,
+            )
+        )
+
+    assert r_ok["status"] == "ok"
+    assert r_ok["init_ts"] == init_ts
+    assert len(r_ok["chaves"]) == 2
+    df = pl.read_parquet(io.BytesIO(r2.baixar_objeto(r_ok["chaves"][0])))
+    assert df["lead_hours"].to_list() == [0, 3, 6]
+
+    # Passo 6h: incrementos de chuva são cf=1.0 mm, pf1=3.0 mm, pf2=10.0 mm -> média = 4.667 mm
+    r6 = df.filter(pl.col("lead_hours") == 6)
+    assert abs(float(r6["chuva_mm"][0]) - (14.0 / 3.0)) < 0.1
+    assert r6["chuva_membros_mm"][0].to_list() == [1.0, 3.0, 10.0]
+    # Radiação no passo 6h: cf=400 W/m², pf1=500 W/m², pf2=(25e6-3.24e6)/10800=2014 W/m² (>1400 -> NaN!) => média = 450 W/m²
+    assert abs(float(r6["radiacao_solar_wm2"][0]) - 450.0) < 2.0
+    # Temp passo 6h: cf=21°C, pf1=24°C, pf2=26°C -> média = 23.67°C; Td: cf=16°C, pf1=17°C, pf2=19°C -> 52/3
+    assert abs(float(r6["temp_c"][0]) - (71.0 / 3.0)) < 0.1
+    assert abs(float(r6["ponto_orvalho_c"][0]) - (52.0 / 3.0)) < 0.1
+    # Vento passo 6h: cf=18 km/h, pf1=0 km/h, pf2=18 km/h -> média = 12 km/h
+    assert abs(float(r6["vento_kmh"][0]) - 12.0) < 0.1

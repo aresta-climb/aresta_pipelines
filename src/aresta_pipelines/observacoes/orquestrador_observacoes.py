@@ -222,27 +222,69 @@ def _executar_qc_secagem_inmet_em_disco(cfg: ConfiguracaoGoldenSet) -> int:
     arq_pts = str(cfg.caminho_pontos).replace("\\", "/")
     ini_s = cfg.inicio_utc.astimezone(UTC).replace(tzinfo=None).isoformat(sep=" ")
     fim_s = cfg.fim_utc.astimezone(UTC).replace(tzinfo=None).isoformat(sep=" ")
-    expr_h = sql_hora_canonica_utc("inmet", "i.timestamp_utc")
+    expr_acum = sql_hora_canonica_utc("inmet", "timestamp_utc")
 
+    # Leituras instantâneas (T, Td, UR, vento, pressão) mantêm o instante exato `timestamp_utc = H`,
+    # enquanto acumulados `(H, H+1]` (chuva e radiação) são alinhados ao início do intervalo `[H, H+1)`.
     df_in = con.sql(
         f"""
+        WITH base AS (
+            SELECT
+                codigo_inmet,
+                DATE_TRUNC('hour', (timestamp_utc AT TIME ZONE 'UTC')) AS hora_inst_naive,
+                {expr_acum} AS hora_acum_naive,
+                chuva_mm,
+                temp_c,
+                ponto_orvalho_c,
+                umidade_rel_pct,
+                vento_vel_ms,
+                vento_rajada_ms,
+                vento_dir_graus,
+                radiacao_global_wm2,
+                pressao_estacao_hpa
+            FROM read_parquet('{base_obs}/inmet/**/dados.parquet', hive_partitioning=true)
+        ),
+        inst AS (
+            SELECT
+                codigo_inmet,
+                hora_inst_naive AS hora_naive,
+                temp_c,
+                ponto_orvalho_c,
+                umidade_rel_pct,
+                vento_vel_ms,
+                vento_rajada_ms,
+                vento_dir_graus,
+                pressao_estacao_hpa
+            FROM base
+            WHERE hora_inst_naive >= TIMESTAMP '{ini_s}' AND hora_inst_naive < TIMESTAMP '{fim_s}'
+        ),
+        acum AS (
+            SELECT
+                codigo_inmet,
+                hora_acum_naive AS hora_naive,
+                chuva_mm,
+                radiacao_global_wm2
+            FROM base
+            WHERE hora_acum_naive >= TIMESTAMP '{ini_s}' AND hora_acum_naive < TIMESTAMP '{fim_s}'
+        )
         SELECT
-            i.codigo_inmet,
-            {expr_h} AS hora_naive,
+            COALESCE(i.codigo_inmet, a.codigo_inmet) AS codigo_inmet,
+            COALESCE(i.hora_naive, a.hora_naive) AS hora_naive,
             p.altitude_m,
-            i.chuva_mm,
+            a.chuva_mm,
             i.temp_c,
             i.ponto_orvalho_c,
             i.umidade_rel_pct,
             i.vento_vel_ms,
             i.vento_rajada_ms,
             i.vento_dir_graus,
-            i.radiacao_global_wm2,
+            a.radiacao_global_wm2,
             i.pressao_estacao_hpa
-        FROM read_parquet('{base_obs}/inmet/**/dados.parquet', hive_partitioning=true) i
+        FROM inst i
+        FULL OUTER JOIN acum a
+          ON a.codigo_inmet = i.codigo_inmet AND a.hora_naive = i.hora_naive
         LEFT JOIN read_parquet('{arq_pts}') p
-          ON p.origem = 'inmet' AND p.codigo_origem = i.codigo_inmet
-        WHERE {expr_h} >= TIMESTAMP '{ini_s}' AND {expr_h} < TIMESTAMP '{fim_s}'
+          ON p.origem = 'inmet' AND p.codigo_origem = COALESCE(i.codigo_inmet, a.codigo_inmet)
         """
     ).pl()
     df_in = df_in.with_columns(pl.col("hora_naive").dt.replace_time_zone("UTC").alias("hora_utc")).drop(

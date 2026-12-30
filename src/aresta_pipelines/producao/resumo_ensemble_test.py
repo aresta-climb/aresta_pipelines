@@ -70,8 +70,10 @@ def test_montar_dataframe_resumo_ensemble_calcula_quantis_probabilidades_membros
         valid_s=valid_s,
         chuva_mm=chuva,
         temp_c=temp,
+        ponto_orvalho_c=temp - np.float32(4.0),
         umidade_relativa_pct=ur,
         vento_kmh=vento,
+        radiacao_solar_wm2=np.full((3, 2, 2), 420.0, dtype=np.float32),
         cape_jkg=cape,
     )
 
@@ -86,6 +88,9 @@ def test_montar_dataframe_resumo_ensemble_calcula_quantis_probabilidades_membros
         float(np.float32(12.0)),
     ]
     assert abs(float(c0_t1["temp_p50_c"][0]) - 24.0) < 1e-4
+    assert abs(float(c0_t1["ponto_orvalho_c"][0]) - 20.0) < 1e-4
+    assert abs(float(c0_t1["ponto_orvalho_spread_c"][0]) - float(c0_t1["temp_spread_c"][0])) < 1e-4
+    assert abs(float(c0_t1["radiacao_solar_wm2"][0]) - 420.0) < 1e-4
     assert abs(float(c0_t1["umidade_relativa_pct"][0]) - 70.0) < 1e-4
     assert abs(float(c0_t1["vento_kmh"][0]) - 25.0) < 1e-4
     assert abs(float(c0_t1["cape_max"][0]) - 1800.0) < 1e-4

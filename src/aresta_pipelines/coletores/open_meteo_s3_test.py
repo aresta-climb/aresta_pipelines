@@ -16,9 +16,11 @@ import polars as pl
 import pytest
 
 from aresta_pipelines.coletores.open_meteo_s3 import (
+    LIMITE_MAX_RADIACAO_SOLAR_WM2,
     HttpxRangeFs,
     agrupar_faixas_por_chunk,
     coletar_dia_open_meteo,
+    sanitizar_variavel_open_meteo,
 )
 from aresta_pipelines.configuracao import DefinicaoModeloOpenMeteo
 from aresta_pipelines.fakes.servidor_http_fake import (
@@ -109,7 +111,14 @@ def test_coletar_dia_open_meteo_2d_e_1d_sanitiza_chuva_negativa_e_retoma_idempot
         "valid_times": ["2026-12-20T00:00Z", "2026-12-20T03:00Z", "2026-12-20T06:00Z"],
     }
     srv.registrar("/data_run/ecmwf_ifs025/2026/12/20/0000Z/meta.json", json.dumps(meta_2d).encode())
-    # Shape (4, 6, 2) -> n_t == len(valid_times) - 1, testa deslocamento valid_times[1:] e clamp chuva < 0
+    # temperature_2m tem 3 passos (0, 3, 6 h); precipitation e shortwave_radiation têm 2 intervalos (0, 3 h):
+    # índice 0 DEVE permanecer ancorado em valid_times[0] (00:00Z, lead=0) sem deslocamento off-by-1!
+    arr_temp = np.full((4, 6, 3), 20.0, dtype=np.float32)
+    arr_temp[1, 2, :] = [21.0, 24.0, 26.0]
+    srv.registrar(
+        "/data_run/ecmwf_ifs025/2026/12/20/0000Z/temperature_2m.om",
+        gerar_arquivo_om_bytes(arr_temp, chunks=[1, 3, 3]),
+    )
     arr_p = np.zeros((4, 6, 2), dtype=np.float32)
     arr_p[1, 2, :] = [-0.5, 4.2]
     arr_p[2, 4, :] = [0.0, 1.5]
@@ -117,9 +126,19 @@ def test_coletar_dia_open_meteo_2d_e_1d_sanitiza_chuva_negativa_e_retoma_idempot
         "/data_run/ecmwf_ifs025/2026/12/20/0000Z/precipitation.om",
         gerar_arquivo_om_bytes(arr_p, chunks=[1, 3, 2]),
     )
+    arr_rad = np.zeros((4, 6, 2), dtype=np.float32)
+    arr_rad[1, 2, :] = [-5.0, 3333.0]
+    arr_rad[2, 4, :] = [650.0, 800.0]
+    srv.registrar(
+        "/data_run/ecmwf_ifs025/2026/12/20/0000Z/shortwave_radiation.om",
+        gerar_arquivo_om_bytes(arr_rad, chunks=[1, 3, 2]),
+    )
 
     spec_2d = DefinicaoModeloOpenMeteo(
-        "ecmwf_ifs025", "regular_wgs84", ("precipitation", "variavel_404"), date(2026, 9, 24)
+        "ecmwf_ifs025",
+        "regular_wgs84",
+        ("temperature_2m", "precipitation", "shortwave_radiation", "variavel_404"),
+        date(2026, 9, 24),
     )
     cel_2d = _salvar_celulas(tmp_path / "cel2d.parquet", [("c1", 1, 2), ("c2", 2, 4)])
 
@@ -231,6 +250,17 @@ def test_coletar_dia_open_meteo_2d_e_1d_sanitiza_chuva_negativa_e_retoma_idempot
     assert r_vazio["status"] == "vazio"
 
     df_2d = pl.read_parquet(tmp_path / "out_2d" / "ano=2026" / "mes=12" / "dia=20" / "dados.parquet")
-    assert df_2d["lead_hours"].to_list() == [3, 6, 3, 6]
-    assert df_2d.filter(pl.col("celula_id") == "c1")["precipitation"][0] == 0.0  # -0.5 clampado
-    assert abs(df_2d.filter(pl.col("celula_id") == "c1")["precipitation"][1] - 4.2) < 0.05
+    assert df_2d["lead_hours"].to_list() == [0, 3, 6, 0, 3, 6]
+    c1 = df_2d.filter(pl.col("celula_id") == "c1")
+    assert c1["precipitation"][0] == 0.0  # -0.5 clampado
+    assert abs(c1["precipitation"][1] - 4.2) < 0.05
+    assert np.isnan(c1["precipitation"][2])  # passo final preenchido com NaN sem deslocar lead_hours
+    assert c1["shortwave_radiation"][0] == 0.0  # -5.0 clampado
+    assert np.isnan(c1["shortwave_radiation"][1])  # spike 3333 W/m² anulado (> 1400 W/m²)
+    assert abs(c1["temperature_2m"][0] - 21.0) < 0.1
+    assert abs(c1["temperature_2m"][2] - 26.0) < 0.1
+
+    rad_san = sanitizar_variavel_open_meteo(
+        "shortwave_radiation", np.array([-1.0, 500.0, LIMITE_MAX_RADIACAO_SOLAR_WM2 + 1.0, np.nan], dtype=np.float32)
+    )
+    assert rad_san[0] == 0.0 and rad_san[1] == 500.0 and np.isnan(rad_san[2]) and np.isnan(rad_san[3])

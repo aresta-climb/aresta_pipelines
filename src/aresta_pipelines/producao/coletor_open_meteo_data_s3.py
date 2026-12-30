@@ -26,7 +26,10 @@ import polars as pl
 from omfiles import OmFileReaderAsync
 
 from aresta_pipelines.coletores.http_resiliente import requisitar_com_retry
-from aresta_pipelines.coletores.open_meteo_s3 import HttpxRangeFs
+from aresta_pipelines.coletores.open_meteo_s3 import (
+    HttpxRangeFs,
+    sanitizar_variavel_open_meteo,
+)
 from aresta_pipelines.configuracao import (
     HORIZONTE_ANALISE_HORAS,
     MAPA_MODELOS_OPEN_METEO_CONVECTIVO,
@@ -406,7 +409,8 @@ async def coletar_modelo_open_meteo_data_s3(
         }
         for var, mat in dados_vars.items():
             fatia = mat[inicio_c : inicio_c + n_c, :]
-            cols[var] = pl.Series(np.ascontiguousarray(fatia).ravel(), dtype=pl.Float32)
+            vec = sanitizar_variavel_open_meteo(var, np.ascontiguousarray(fatia).ravel())
+            cols[var] = pl.Series(vec, dtype=pl.Float32)
 
         bytes_pq = _serializar_parquet_memoria(pl.DataFrame(cols))
         prefixo = "v2/previsoes/estendido" if escopo == "publico" else "v2/calibracao/previsoes/estendido"

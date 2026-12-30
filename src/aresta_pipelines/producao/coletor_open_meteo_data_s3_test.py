@@ -189,10 +189,13 @@ def test_coletar_modelo_open_meteo_data_s3_alinha_com_nan_quando_variavel_tem_ch
         f"/data/ukmo_parcial/temperature_2m/chunk_{c_idx + 1}.om",
         gerar_arquivo_om_bytes(np.full((4, 8, ctl), 25.0, dtype=np.float32), chunks=[1, 8, ctl]),
     )
-    # shortwave_radiation só existe no 1º chunk; o 2º chunk retorna 404 (caso real da issue #10!)
+    # shortwave_radiation só existe no 1º chunk com valores negativos e spike > 1400 W/m² (caso real out/2026!)
+    arr_sw = np.full((4, 8, ctl), 400.0, dtype=np.float32)
+    arr_sw[:, :, 2] = -3.0
+    arr_sw[:, :, 3] = 3333.0
     srv.registrar(
         f"/data/ukmo_parcial/shortwave_radiation/chunk_{c_idx}.om",
-        gerar_arquivo_om_bytes(np.full((4, 8, ctl), 400.0, dtype=np.float32), chunks=[1, 8, ctl]),
+        gerar_arquivo_om_bytes(arr_sw, chunks=[1, 8, ctl]),
     )
 
     spec = DefinicaoFonteDataS3(
@@ -211,6 +214,6 @@ def test_coletar_modelo_open_meteo_data_s3_alinha_com_nan_quando_variavel_tem_ch
     df = pl.read_parquet(io.BytesIO(r2.baixar_objeto(res["chaves"][0])))
     assert df.height == 4
     sw = df["shortwave_radiation"].to_list()
-    assert abs(sw[0] - 400.0) < 1.0
-    assert abs(sw[1] - 400.0) < 1.0
+    assert sw[0] == 0.0  # -3.0 clampado para 0
+    assert np.isnan(sw[1])  # spike 3333 W/m² anulado (> 1400 W/m²)
     assert np.isnan(sw[2]) and np.isnan(sw[3])

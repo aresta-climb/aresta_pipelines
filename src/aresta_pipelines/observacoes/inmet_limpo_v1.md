@@ -12,7 +12,7 @@ Fornecer a série observacional pontual de referência **Tier A** (padrão meteo
 
 ## Regras de Limpeza e Método
 
-1. **Alinhamento temporal estrito em UTC:** conversão da convenção de fim de janela `(H-1, H]` para início canônico `[H-1, H)` via `alinhamento_temporal.py`.
+1. **Alinhamento temporal estrito em UTC:** em `secagem_horario.parquet`, leituras instantâneas (`temp_c`, `ponto_orvalho_c`, `umidade_rel_pct`, `vento_vel_ms`, `vento_rajada_ms`, `vento_dir_graus`, `pressao_estacao_hpa`) preservam o instante exato `hora_utc = timestamp_utc`, enquanto variáveis acumuladas `(H, H+1]` (`chuva_mm` e `radiacao_global_wm2`) são alinhadas ao início canônico do intervalo `[H, H+1)` via `alinhamento_temporal.py`.
 2. **Controle de qualidade de chuva (`qc_pluviometros.py`):**
    - Limites físicos: rejeita `< 0 mm`, `> 120 mm/h` ou `> 300 mm/24 h` (`extremo_fisico`).
    - Completude diária: exige `>= 22` horas válidas no dia UTC (`completude_insuficiente`).

@@ -69,8 +69,10 @@ def montar_dataframe_resumo_ensemble(
     valid_s: np.ndarray,
     chuva_mm: np.ndarray | None = None,
     temp_c: np.ndarray | None = None,
+    ponto_orvalho_c: np.ndarray | None = None,
     umidade_relativa_pct: np.ndarray | None = None,
     vento_kmh: np.ndarray | None = None,
+    radiacao_solar_wm2: np.ndarray | None = None,
     cape_jkg: np.ndarray | None = None,
 ) -> pl.DataFrame:
     """Constrói o DataFrame canônico de ensemble (ordenado por célula × tempo UTC)."""
@@ -121,6 +123,11 @@ def montar_dataframe_resumo_ensemble(
         cols["temp_p50_c"] = _achatar(qs[50.0])
         cols["temp_p90_c"] = _achatar(qs[90.0])
 
+    if ponto_orvalho_c is not None:
+        med, spr, _ = _estatisticas_membros(ponto_orvalho_c, ())
+        cols["ponto_orvalho_c"] = _achatar(med)
+        cols["ponto_orvalho_spread_c"] = _achatar(spr)
+
     if umidade_relativa_pct is not None:
         med, spr, _ = _estatisticas_membros(umidade_relativa_pct, ())
         cols["umidade_relativa_pct"] = _achatar(med)
@@ -130,6 +137,10 @@ def montar_dataframe_resumo_ensemble(
         med, _, qs = _estatisticas_membros(vento_kmh, (90.0,))
         cols["vento_kmh"] = _achatar(med)
         cols["vento_p90_kmh"] = _achatar(qs[90.0])
+
+    if radiacao_solar_wm2 is not None:
+        med, _, _ = _estatisticas_membros(radiacao_solar_wm2, ())
+        cols["radiacao_solar_wm2"] = _achatar(med)
 
     if cape_jkg is not None:
         med, _, qs = _estatisticas_membros(cape_jkg, (50.0, 90.0, 100.0))
@@ -153,8 +164,10 @@ def publicar_parquets_ensemble_r2(
     cliente_r2: InterfaceClienteR2,
     chuva_mm: np.ndarray | None = None,
     temp_c: np.ndarray | None = None,
+    ponto_orvalho_c: np.ndarray | None = None,
     umidade_relativa_pct: np.ndarray | None = None,
     vento_kmh: np.ndarray | None = None,
+    radiacao_solar_wm2: np.ndarray | None = None,
     cape_jkg: np.ndarray | None = None,
 ) -> list[str]:
     """Separa matrizes `(M, T, C_pub + C_cal)` por escopo e publica Parquets `zstd` no R2 v2."""
@@ -177,8 +190,10 @@ def publicar_parquets_ensemble_r2(
             valid_s=valid_s,
             chuva_mm=_fatiar(chuva_mm, ini, fim),
             temp_c=_fatiar(temp_c, ini, fim),
+            ponto_orvalho_c=_fatiar(ponto_orvalho_c, ini, fim),
             umidade_relativa_pct=_fatiar(umidade_relativa_pct, ini, fim),
             vento_kmh=_fatiar(vento_kmh, ini, fim),
+            radiacao_solar_wm2=_fatiar(radiacao_solar_wm2, ini, fim),
             cape_jkg=_fatiar(cape_jkg, ini, fim),
         )
         buf = io.BytesIO()

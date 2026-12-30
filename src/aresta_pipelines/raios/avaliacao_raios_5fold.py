@@ -1,12 +1,13 @@
 # SPDX-FileCopyrightText: Copyright (C) 2026 Aresta Climb Contributors
 # SPDX-License-Identifier: MPL-2.0
 
-"""Validação espacial 5-Fold (`0,5°`), auditoria por faixas de UX e empacotamento do modelo ONNX."""
+"""Validação 5-Fold, auditoria de invariantes físicos, faixas de UX e empacotamento de raios v2."""
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,20 +16,23 @@ import numpy as np
 from sklearn.metrics import average_precision_score, brier_score_loss, roc_auc_score
 from sklearn.model_selection import GroupKFold
 
+from aresta_pipelines.modelos_onnx.nucleo_mlp_onnx import auditar_artefato_onnx, inferir_sessao_onnx_cpu
 from aresta_pipelines.raios.classificador_ux_raios import (
     LIMIAR_ALTO,
     LIMIAR_ATENCAO,
     LIMIAR_BAIXO,
 )
+from aresta_pipelines.raios.features_raios_7d import COLUNAS_FEATURES_RAIOS_7D_V2
 from aresta_pipelines.raios.modelo_mlp_onnx import (
-    PesosMlpRaiosMultiHead,
-    exportar_mlp_raios_para_onnx,
-    forward_mlp_numpy,
-    inferir_mlp_raios_onnx,
+    PesosMlpRaiosMultiHeadV2,
+    exportar_mlp_raios_v2_para_onnx,
+    forward_mlp_raios_v2_numpy,
 )
 
-VERSAO_MODELO_RAIOS_V1 = "mlp_raios_multihead_7d_v1"
-FICHA_TECNICA_RAIOS_PADRAO = Path(__file__).resolve().parent / f"{VERSAO_MODELO_RAIOS_V1}.md"
+VERSAO_MODELO_RAIOS_V2 = "mlp_raios_multihead_7d_v2"
+PASTA_RAIOS = Path(__file__).resolve().parent
+FICHA_TECNICA_RAIOS_PADRAO = PASTA_RAIOS / f"{VERSAO_MODELO_RAIOS_V2}.md"
+GUIA_ARQUITETURA_ONNX = PASTA_RAIOS.parent / "modelos_onnx" / "arquitetura_mlp_multihead_onnx.md"
 
 
 def atribuir_folds_espaciais(
@@ -49,6 +53,18 @@ def atribuir_folds_espaciais(
     for k, (_, idx_val) in enumerate(gkf.split(lats, groups=grupos)):
         folds[idx_val] = k
     return folds
+
+
+def auditar_violacoes_inclusao_raios(probs_3alvos: np.ndarray, tol: float = 1e-6) -> dict[str, int]:
+    """Audita os invariantes físicos de inclusão de conjuntos (`p15 <= p25` e `p10 <= p25`)."""
+    p = np.asarray(probs_3alvos, dtype=np.float64)
+    v15 = p[:, 1] > (p[:, 0] + tol)
+    v10 = p[:, 2] > (p[:, 0] + tol)
+    return {
+        "p15_maior_p25": int(v15.sum()),
+        "p10_maior_p25": int(v10.sum()),
+        "total_violacoes": int((v15 | v10).sum()),
+    }
 
 
 def calcular_metricas_probabilisticas(
@@ -149,50 +165,53 @@ def resumir_faixas_ux_observadas(
     return saida
 
 
-def exportar_pacote_modelo_raios_v1(
+def exportar_pacote_modelo_raios_v2(
     *,
-    pesos: PesosMlpRaiosMultiHead,
+    pesos: PesosMlpRaiosMultiHeadV2,
     nomes_features: tuple[str, ...],
     X_auditoria: np.ndarray,
     metricas_5fold: dict[str, object],
     dir_saida: Path,
     caminho_ficha_origem: Path | None = None,
 ) -> dict[str, object]:
-    """Exporta `.onnx`, audita paridade NumPy vs `onnxruntime`, grava JSONs e copia `FICHA_TECNICA.md`."""
-    if len(nomes_features) != int(pesos.log_mask.shape[0]):
+    """Exporta `.onnx` v2, audita paridade/invariantes, grava JSONs e copia Fichas Técnicas."""
+    if len(nomes_features) != len(COLUNAS_FEATURES_RAIOS_7D_V2):
         raise ValueError(
-            f"Número de nomes de features ({len(nomes_features)}) difere dos pesos ({pesos.log_mask.shape[0]})."
+            f"Número de nomes de features ({len(nomes_features)}) difere do contrato v2 ({len(COLUNAS_FEATURES_RAIOS_7D_V2)})."
         )
 
     dir_saida.mkdir(parents=True, exist_ok=True)
-    arq_onnx = dir_saida / f"{VERSAO_MODELO_RAIOS_V1}.onnx"
-    exportar_mlp_raios_para_onnx(pesos, arq_onnx)
+    arq_onnx = dir_saida / f"{VERSAO_MODELO_RAIOS_V2}.onnx"
+    exportar_mlp_raios_v2_para_onnx(pesos, arq_onnx)
 
-    _, probs_np = forward_mlp_numpy(X_auditoria, pesos)
-    probs_ort = inferir_mlp_raios_onnx(arq_onnx, X_auditoria)
-    erro_max = float(np.max(np.abs(probs_np - probs_ort))) if len(X_auditoria) else 0.0
+    probs_ref = forward_mlp_raios_v2_numpy(X_auditoria, pesos)
+    audit = auditar_artefato_onnx(arq_onnx, X_auditoria, probs_ref)
+    probs_ort = inferir_sessao_onnx_cpu(arq_onnx, X_auditoria)
+    violacoes = auditar_violacoes_inclusao_raios(probs_ort)
 
     sha256 = hashlib.sha256(arq_onnx.read_bytes()).hexdigest()
     manifesto: dict[str, object] = {
-        "versao": VERSAO_MODELO_RAIOS_V1,
+        "versao": VERSAO_MODELO_RAIOS_V2,
         "gerado_em_utc": datetime.now(tz=UTC).isoformat(),
         "arquivo_onnx": arq_onnx.name,
-        "tamanho_bytes": arq_onnx.stat().st_size,
+        "tamanho_bytes": audit.tamanho_bytes,
         "sha256_onnx": sha256,
         "n_features": len(nomes_features),
         "features": list(nomes_features),
         "alvos": ["prob_raio_25km_n2", "prob_raio_15km_n2", "prob_tempestade_forte_25km_n10"],
-        "temperaturas_calibracao": [round(float(t), 5) for t in pesos.temperaturas],
-        "erro_max_paridade_onnx": erro_max,
+        "temperaturas_com_wn3": [round(float(t), 5) for t in pesos.temp_com_wn3],
+        "temperaturas_sem_wn3": [round(float(t), 5) for t in pesos.temp_sem_wn3],
+        "erro_max_paridade_onnx": audit.erro_max_paridade,
+        "violacoes_fisicas_auditoria": violacoes["total_violacoes"],
     }
-    (dir_saida / "manifesto.json").write_text(
-        json.dumps(manifesto, indent=2, ensure_ascii=False), encoding="utf-8"
-    )
-    (dir_saida / "metricas_5fold.json").write_text(
-        json.dumps(metricas_5fold, indent=2, ensure_ascii=False), encoding="utf-8"
-    )
+
+    for nome_arq, payload in (("manifesto.json", manifesto), ("metricas_5fold.json", metricas_5fold)):
+        destino = dir_saida / nome_arq
+        tmp = dir_saida / f"{nome_arq}.tmp"
+        tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, destino)
 
     ficha_src = caminho_ficha_origem or FICHA_TECNICA_RAIOS_PADRAO
-    if ficha_src.exists():
-        shutil.copy2(ficha_src, dir_saida / "FICHA_TECNICA.md")
+    shutil.copy2(ficha_src, dir_saida / "FICHA_TECNICA.md")
+    shutil.copy2(GUIA_ARQUITETURA_ONNX, dir_saida / GUIA_ARQUITETURA_ONNX.name)
     return manifesto

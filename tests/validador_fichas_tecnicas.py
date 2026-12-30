@@ -21,7 +21,7 @@ FICHAS_OBRIGATORIAS_GOLDEN_SET: tuple[str, ...] = (
 )
 
 FICHAS_OBRIGATORIAS_RAIOS: tuple[str, ...] = (
-    "mlp_raios_multihead_7d_v1",
+    "mlp_raios_multihead_7d_v2",
 )
 
 FICHAS_OBRIGATORIAS_CONSENSO: tuple[str, ...] = (

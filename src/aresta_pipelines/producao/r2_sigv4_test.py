@@ -191,3 +191,12 @@ def test_executar_com_guarda_sentry_reporta_excecao_fatal_e_propaga(monkeypatch)
         assert '"level": "fatal"' in corpo
         assert '"git_sha": "deadbeef1234"' in corpo
         assert "Variavel critica ausente" in corpo
+
+        # SystemExit (ex.: sys.exit(1) após erros isolados já reportados) propaga sem enviar falso fatal ao Sentry
+        def _sair_codigo_1() -> None:
+            raise SystemExit(1)
+
+        with pytest.raises(SystemExit) as exc_info:
+            executar_com_guarda_sentry(_sair_codigo_1, dsn, "aresta-pipelines-cli", "exit_controlado")
+        assert exc_info.value.code == 1
+        assert len(srv.envelopes_sentry) == 1

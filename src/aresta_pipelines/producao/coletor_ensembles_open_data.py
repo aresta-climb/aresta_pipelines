@@ -150,18 +150,35 @@ def _decodificar_netcdf_mogreps_pontos(
         return np.asarray(sub[:, ys - y_min, xs - x_min], dtype=np.float32).reshape(n_m, len(celulas))
 
 
+class _RodadaEmPublicacao(Exception):
+    """Sinaliza corrida transitória de publicação (`.index` presente, `.grib2` ainda retornando 404)."""
+
+
+def _passo_sentinela_ecmwf(ciclo: datetime, passo_sentinela: int) -> int:
+    """Limita o passo sentinela a `144 h` nos ciclos `06Z`/`18Z` do ECMWF (teto nativo da fonte)."""
+    return min(passo_sentinela, 144) if ciclo.hour in (6, 18) else passo_sentinela
+
+
 async def _descobrir_rodada_por_head(
     cli: httpx.AsyncClient,
     agora: datetime,
-    montar_url_sentinela: Callable[[datetime], str],
+    montar_url_sentinela: Callable[[datetime], str | tuple[str, ...]],
     atraso_retry_s: float,
+    ciclos: list[datetime] | None = None,
 ) -> datetime | None:
-    """Percorre ciclos `00/06/12/18Z` das últimas 24 h em ordem reversa até encontrar `HEAD 200`."""
-    for ciclo in gerar_ciclos_candidatos_utc(agora):
-        resp = await requisitar_com_retry(
-            cli, "HEAD", montar_url_sentinela(ciclo), atraso_retry_s=atraso_retry_s
-        )
-        if resp.status_code == 200:
+    """Percorre ciclos candidatos em ordem reversa até todas as URLs sentinela responderem `HEAD 200`."""
+    for ciclo in ciclos if ciclos is not None else gerar_ciclos_candidatos_utc(agora):
+        urls = montar_url_sentinela(ciclo)
+        lista_urls = (urls,) if isinstance(urls, str) else urls
+        todos_ok = True
+        for url in lista_urls:
+            resp = await requisitar_com_retry(
+                cli, "HEAD", url, atraso_retry_s=atraso_retry_s
+            )
+            if resp.status_code != 200:
+                todos_ok = False
+                break
+        if todos_ok:
             return ciclo
     return None
 
@@ -172,9 +189,12 @@ async def _requisitar_range_bytes(
     inicio: int,
     fim: int | None,
     atraso_retry_s: float,
+    tolerar_404_publicacao: bool = False,
 ) -> bytes:
     cab = {"Range": f"bytes={inicio}-{fim}"} if fim is not None else {"Range": f"bytes={inicio}-"}
     resp = await requisitar_com_retry(cli, "GET", url, headers=cab, atraso_retry_s=atraso_retry_s)
+    if tolerar_404_publicacao and resp.status_code == 404:
+        raise _RodadaEmPublicacao(f"Objeto GRIB2 ainda em publicação (404): {url}")
     resp.raise_for_status()
     return resp.content
 
@@ -384,7 +404,7 @@ async def coletar_ecmwf_cape_open_data(
     cliente_r2: InterfaceClienteR2,
     url_base: str = URL_ECMWF_GCS_PADRAO,
     passos_horas: tuple[int, ...] = PASSOS_ECMWF_PADRAO,
-    passo_sentinela: int = 144,
+    passo_sentinela: int = HORIZONTE_ANALISE_HORAS,
     agora: datetime | None = None,
     atraso_retry_s: float = 0.4,
     concorrencia: int = 40,
@@ -404,13 +424,18 @@ async def coletar_ecmwf_cape_open_data(
         hh = ciclo.strftime("%H")
         return f"{base}/{ymd}/{hh}z/ifs/0p25/{stream}/{ymd}{hh}0000-{passo}h-{stream}-{sufixo}"
 
+    def _sentinelas_ecmwf(ciclo: datetime) -> tuple[str, str]:
+        passo_efetivo = _passo_sentinela_ecmwf(ciclo, passo_sentinela)
+        url_sent = _url_ecmwf(ciclo, "enfo", "ef", passo_efetivo)
+        return (f"{url_sent}.index", f"{url_sent}.grib2")
+
     semaforo = asyncio.Semaphore(concorrencia)
     async with httpx.AsyncClient(
         timeout=45.0,
         limits=httpx.Limits(max_connections=concorrencia + 8, max_keepalive_connections=concorrencia),
     ) as cli:
         ciclo = await _descobrir_rodada_por_head(
-            cli, ref_agora, lambda c: f"{_url_ecmwf(c, 'enfo', 'ef', passo_sentinela)}.index", atraso_retry_s
+            cli, ref_agora, _sentinelas_ecmwf, atraso_retry_s
         )
         if ciclo is None:
             return {"fonte_id": "ecmwf_ifs025_ensemble_cape", "status": "rodada_indisponivel"}
@@ -448,7 +473,9 @@ async def coletar_ecmwf_cape_open_data(
                 ini = int(rec["_offset"])  # type: ignore[arg-type]
                 fim = ini + int(rec["_length"]) - 1  # type: ignore[arg-type]
                 async with semaforo:
-                    dados_b = await _requisitar_range_bytes(cli, url_g, ini, fim, atraso_retry_s)
+                    dados_b = await _requisitar_range_bytes(
+                        cli, url_g, ini, fim, atraso_retry_s, tolerar_404_publicacao=True
+                    )
                 return await asyncio.to_thread(_decodificar_grib2_pontos, dados_b, 0, todas)
 
             tarefas = [
@@ -458,7 +485,10 @@ async def coletar_ecmwf_cape_open_data(
             vetores = await asyncio.gather(*tarefas)
             return passo, list(vetores)
 
-        resultados = await asyncio.gather(*(_coletar_passo(p) for p in passos_horas))
+        try:
+            resultados = await asyncio.gather(*(_coletar_passo(p) for p in passos_horas))
+        except _RodadaEmPublicacao:
+            return {"fonte_id": "ecmwf_ifs025_ensemble_cape", "status": "rodada_indisponivel"}
 
     validos = [(p, vets) for p, vets in resultados if vets]
     max_m = max(len(vets) for _, vets in validos)
@@ -519,17 +549,16 @@ async def coletar_ecmwf_ifs_ens_12z_open_data(
         timeout=60.0,
         limits=httpx.Limits(max_connections=concorrencia + 8, max_keepalive_connections=concorrencia),
     ) as cli:
-        ciclo: datetime | None = None
-        for cand in ciclos_12z:
-            resp = await requisitar_com_retry(
-                cli,
-                "HEAD",
-                f"{_url_ecmwf(cand, 'enfo', 'ef', passo_sentinela)}.index",
-                atraso_retry_s=atraso_retry_s,
-            )
-            if resp.status_code == 200:
-                ciclo = cand
-                break
+        ciclo = await _descobrir_rodada_por_head(
+            cli,
+            ref_agora,
+            lambda c: (
+                f"{_url_ecmwf(c, 'enfo', 'ef', passo_sentinela)}.index",
+                f"{_url_ecmwf(c, 'enfo', 'ef', passo_sentinela)}.grib2",
+            ),
+            atraso_retry_s,
+            ciclos=ciclos_12z,
+        )
         if ciclo is None:
             return {"fonte_id": "ecmwf_ifs025_ensemble_12z", "status": "rodada_indisponivel"}
         init_ts = int(ciclo.timestamp())
@@ -546,7 +575,9 @@ async def coletar_ecmwf_ifs_ens_12z_open_data(
 
             async def _buscar_bloco(b_ini: int, b_fim: int | None) -> bytes:
                 async with semaforo:
-                    return await _requisitar_range_bytes(cli, url_grib, b_ini, b_fim, atraso_retry_s)
+                    return await _requisitar_range_bytes(
+                        cli, url_grib, b_ini, b_fim, atraso_retry_s, tolerar_404_publicacao=True
+                    )
 
             buffers = await asyncio.gather(*(_buscar_bloco(bi, bf) for bi, bf in blocos))
 
@@ -595,7 +626,10 @@ async def coletar_ecmwf_ifs_ens_12z_open_data(
             )
             return passo, [*res_op, *res_ef]
 
-        resultados = await asyncio.gather(*(_coletar_passo(p) for p in passos_horas))
+        try:
+            resultados = await asyncio.gather(*(_coletar_passo(p) for p in passos_horas))
+        except _RodadaEmPublicacao:
+            return {"fonte_id": "ecmwf_ifs025_ensemble_12z", "status": "rodada_indisponivel"}
 
     validos = sorted(((p, itens) for p, itens in resultados if itens), key=lambda x: x[0])
     max_m = max(m_idx for _, itens in validos for m_idx, _, _ in itens) + 1
@@ -670,7 +704,7 @@ async def coletar_ukmo_mogreps_open_data(
     passos_precip_1h: tuple[int, ...] = PASSOS_UKMO_PRECIP_1H_PADRAO,
     passos_precip_3h: tuple[int, ...] = PASSOS_UKMO_PRECIP_3H_PADRAO,
     passos_estado: tuple[int, ...] = PASSOS_UKMO_ESTADO_PADRAO,
-    passo_sentinela: int = 144,
+    passo_sentinela: int = HORIZONTE_ANALISE_HORAS,
     agora: datetime | None = None,
     atraso_retry_s: float = 0.4,
     concorrencia: int = 16,

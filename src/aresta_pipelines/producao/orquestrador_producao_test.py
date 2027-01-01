@@ -12,7 +12,17 @@ from pathlib import Path
 
 import numpy as np
 import zarr
+import zstandard as zstd
 
+from aresta_pipelines.coletores.weathernext3_gcs import (
+    INNER_X,
+    INNER_Y,
+    NX_INNER,
+    SHARD_T,
+    SHARD_X,
+    SHARD_Y,
+    indice_init_para_utc,
+)
 from aresta_pipelines.fakes.cliente_drive_fake import ClienteDriveFake
 from aresta_pipelines.fakes.cliente_r2_fake import ClienteR2Fake
 from aresta_pipelines.fakes.servidor_http_fake import (
@@ -21,10 +31,14 @@ from aresta_pipelines.fakes.servidor_http_fake import (
     gerar_grib2_inpe_merge_bytes,
     gerar_indice_binarypb_bytes,
     gerar_netcdf_glm_bytes,
+    gerar_shard_weathernext_zarr,
     gerar_xml_list_keys_s3,
 )
 from aresta_pipelines.producao.coletor_ensemble_api import DefinicaoEnsembleApi
 from aresta_pipelines.producao.coletor_open_meteo_data_s3 import DefinicaoFonteDataS3
+from aresta_pipelines.producao.coletor_weathernext3_producao import (
+    deduplicar_celulas_weathernext_0p1,
+)
 from aresta_pipelines.producao.drive_tar_append import (
     anexar_entrada_tar_ustar,
     chave_indice_frio_r2,
@@ -33,6 +47,7 @@ from aresta_pipelines.producao.orquestrador_producao import (
     ConfiguracaoExecucaoProducao,
     executar_ciclo_producao,
 )
+from aresta_pipelines.producao.pontos_producao import PontoProducao
 from aresta_pipelines.producao.r2_sigv4 import (
     CHAVE_ESTADO_COLETA_ESTENDIDA,
     calcular_sha256_hex,
@@ -161,6 +176,29 @@ def test_executar_ciclo_producao_completo_e_idempotente_com_append_tar_chirps(tm
     srv.registrar("/20261228/12z/ifs/0p25/enfo/20261228120000-168h-enfo-ef.grib2", m_ec)
     srv.registrar("/20261228/12z/ifs/0p25/enfo/20261228120000-168h-enfo-ef.index", idx_ec, "text/plain")
 
+    # WeatherNext 3 GCS Zarr v3 (rodada horária 11Z pronta com 48h)
+    dt_wn = datetime(2026, 12, 28, 11, 0, tzinfo=UTC)
+    idx_wn = indice_init_para_utc(dt_wn)
+    proc_wn = np.zeros(idx_wn + 4, dtype=bool)
+    ml_wn = np.zeros(idx_wn + 4, dtype="<i8")
+    proc_wn[idx_wn] = True
+    ml_wn[idx_wn] = 48
+    srv.registrar("/wn3/is_processed/c/0", zstd.ZstdCompressor().compress(proc_wn.tobytes()))
+    srv.registrar("/wn3/max_lead_hours/c/0", zstd.ZstdCompressor().compress(ml_wn.tobytes()))
+    c_wn_pub, c_wn_cal = deduplicar_celulas_weathernext_0p1(
+        [PontoProducao("publico", -19.5, -43.5)],
+        [PontoProducao("calibracao", -22.75, -43.25)],
+    )
+    for c_wn in (*c_wn_pub, *c_wn_cal):
+        sy, sx = c_wn.idx_y // SHARD_Y, c_wn.idx_x // SHARD_X
+        ic_idx = ((c_wn.idx_y % SHARD_Y) // INNER_Y) * NX_INNER + ((c_wn.idx_x % SHARD_X) // INNER_X)
+        srv.registrar(
+            f"/wn3/temperature_2m_mean/c/{idx_wn}/0/{sy}/{sx}",
+            gerar_shard_weathernext_zarr(
+                {ic_idx: np.full((SHARD_T, INNER_Y, INNER_X), 296.15, dtype=np.float32)}
+            ),
+        )
+
     # Prepara dia 2026-12-23 já selado no Google Drive para exercitar append no .tar do CHIRPS!
     dia_ch = date(2026, 12, 23)
     tar_prev = anexar_entrada_tar_ustar(None, "v2/observacoes/pardig/ano=2026/mes=12/dia=23/p.json.gz", b"p")
@@ -210,10 +248,15 @@ def test_executar_ciclo_producao_completo_e_idempotente_com_append_tar_chirps(tm
             url_gefs_s3=srv.url_base,
             url_ecmwf_gcs=srv.url_base,
             url_ukmo_mogreps_s3=srv.url_base,
+            url_weathernext3_gcs=f"{srv.url_base}/wn3",
+            url_weathernext3_spatial_meta=f"{srv.url_base}/wn3_meta",
+            provedor_token_weathernext3=lambda: "tok_wn3",
+            variaveis_weathernext3=("temperature_2m_mean",),
             fontes_open_meteo_s3=(DefinicaoFonteDataS3("m_s3", "regular_wgs84", ("temperature_2m",), 45.0),),
             fontes_ensemble_api=(DefinicaoEnsembleApi("m_ens", "gem_global", "m_ens_meta", ("precipitation",), 0.5, 361, 720),),
             fontes_ensembles_open_data=("ecmwf_ifs025_ensemble_cape",),
             fontes_dynamical_ensembles=("ecmwf_ifs_ens",),
+            incluir_weathernext3=True,
             incluir_chirps_prelim=True,
             pausa_ensemble_api_s=0.0,
             atraso_retry_s=0.01,
@@ -228,6 +271,7 @@ def test_executar_ciclo_producao_completo_e_idempotente_com_append_tar_chirps(tm
             incluir_open_meteo_s3=False,
             incluir_ensemble_api=False,
             incluir_ensembles_open_data=False,
+            incluir_weathernext3=False,
             incluir_dynamical_ensembles=True,
             incluir_goes19_glm=False,
             incluir_inpe_merge=False,
@@ -248,6 +292,7 @@ def test_executar_ciclo_producao_completo_e_idempotente_com_append_tar_chirps(tm
     assert res1["open_meteo_s3_publicados"] == ["m_s3"]
     assert res1["ensemble_api_publicados"] == ["m_ens"]
     assert res1["ensembles_open_data_publicados"] == ["ecmwf_ifs025_ensemble_cape"]
+    assert res1["weathernext3_rodadas"] == ["2026-12-28T11:00:00Z"]
     assert res1["dynamical_ensembles_chaves"] == {"ecmwf_ifs_ens": 2}
     assert res1["goes19_glm_chaves"] == 1
     assert res1["inpe_merge_chaves"] == 1
@@ -257,6 +302,7 @@ def test_executar_ciclo_producao_completo_e_idempotente_com_append_tar_chirps(tm
     assert res2["open_meteo_s3_publicados"] == []
     assert res2["ensemble_api_publicados"] == []
     assert res2["ensembles_open_data_publicados"] == []
+    assert res2["weathernext3_rodadas"] == []
     assert res2["dynamical_ensembles_chaves"] == {"ecmwf_ifs_ens": 0}
     assert res2["goes19_glm_chaves"] == 0
     assert res2["inpe_merge_chaves"] == 0
@@ -321,6 +367,7 @@ def test_executar_ciclo_producao_isola_falhas_por_fonte_e_trata_glm_vazio_e_sem_
             fontes_ensemble_api=(DefinicaoEnsembleApi("e_err", "gem_global", "e_err", ("cape",), 0.5, 361, 720),),
             fontes_ensembles_open_data=("fonte_invalida_od",),
             fontes_dynamical_ensembles=("ecmwf_ifs_ens",),
+            incluir_weathernext3=True,
             incluir_chirps_prelim=True,
             atraso_retry_s=0.001,
             agora=agora,
@@ -337,6 +384,7 @@ def test_executar_ciclo_producao_isola_falhas_por_fonte_e_trata_glm_vazio_e_sem_
             incluir_open_meteo_s3=False,
             incluir_ensemble_api=False,
             incluir_ensembles_open_data=False,
+            incluir_weathernext3=False,
             incluir_dynamical_ensembles=True,
             incluir_goes19_glm=True,
             incluir_inpe_merge=False,
@@ -355,6 +403,7 @@ def test_executar_ciclo_producao_isola_falhas_por_fonte_e_trata_glm_vazio_e_sem_
             incluir_open_meteo_s3=False,
             incluir_ensemble_api=False,
             incluir_ensembles_open_data=False,
+            incluir_weathernext3=False,
             incluir_dynamical_ensembles=False,
             incluir_goes19_glm=False,
             incluir_inpe_merge=False,
@@ -371,6 +420,7 @@ def test_executar_ciclo_producao_isola_falhas_por_fonte_e_trata_glm_vazio_e_sem_
         "open_meteo_s3:m_err",
         "ensemble_api:e_err",
         "open_data_ensemble:fonte_invalida_od",
+        "weathernext_3",
         "inpe_merge",
         "imerg_late",
         "chirps_prelim",
@@ -403,6 +453,7 @@ def test_inpe_merge_lookback_inicial_12h_captura_quadros_com_atraso_de_publicaca
             incluir_open_meteo_s3=False,
             incluir_ensemble_api=False,
             incluir_ensembles_open_data=False,
+            incluir_weathernext3=False,
             incluir_dynamical_ensembles=False,
             incluir_goes19_glm=False,
             incluir_inpe_merge=True,

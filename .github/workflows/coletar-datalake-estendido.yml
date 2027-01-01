@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   coletar-estendido:
-    name: Coletar S3 Open-Meteo, Ensembles, Dynamical, GOES-19 GLM, INPE MERGE e IMERG
+    name: Coletar S3 Open-Meteo, Ensembles, WeatherNext 3, Dynamical, GOES-19 GLM, INPE MERGE e IMERG
     runs-on: ubuntu-latest
     timeout-minutes: 35
     env:
@@ -33,6 +33,7 @@ jobs:
       OPEN_METEO_PROXY_TOKEN: ${{ secrets.OPEN_METEO_PROXY_TOKEN }}
       OPEN_METEO_PROXY_CF_ACCESS_CLIENT_ID: ${{ secrets.OPEN_METEO_PROXY_CF_ACCESS_CLIENT_ID }}
       OPEN_METEO_PROXY_CF_ACCESS_CLIENT_SECRET: ${{ secrets.OPEN_METEO_PROXY_CF_ACCESS_CLIENT_SECRET }}
+      GCP_WEATHERNEXT_SA_JSON: ${{ secrets.GCP_WEATHERNEXT_SA_JSON }}
       SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
 
     steps:

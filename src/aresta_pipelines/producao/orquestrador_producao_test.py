@@ -153,13 +153,13 @@ def test_executar_ciclo_producao_completo_e_idempotente_com_append_tar_chirps(tm
         ),
     )
 
-    # ECMWF GCS MUCAPE (passo 144h sentinela disponível no ciclo 12Z)
+    # ECMWF GCS MUCAPE (passo 168h sentinela disponível no ciclo 12Z)
     m_ec = gerar_grib2_inpe_merge_bytes(
         np.full((9, 9), 700.0, dtype=np.float64), lat_ini=-23.0, lon_ini_360=-45.0, passo=0.5
     )
     idx_ec = json.dumps({"param": "mucape", "type": "pf", "number": "1", "_offset": 0, "_length": len(m_ec)}).encode("utf-8")
-    srv.registrar("/20261228/12z/ifs/0p25/enfo/20261228120000-144h-enfo-ef.grib2", m_ec)
-    srv.registrar("/20261228/12z/ifs/0p25/enfo/20261228120000-144h-enfo-ef.index", idx_ec, "text/plain")
+    srv.registrar("/20261228/12z/ifs/0p25/enfo/20261228120000-168h-enfo-ef.grib2", m_ec)
+    srv.registrar("/20261228/12z/ifs/0p25/enfo/20261228120000-168h-enfo-ef.index", idx_ec, "text/plain")
 
     # Prepara dia 2026-12-23 já selado no Google Drive para exercitar append no .tar do CHIRPS!
     dia_ch = date(2026, 12, 23)

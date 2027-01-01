@@ -558,3 +558,103 @@ def test_coletar_ecmwf_ifs_ens_12z_open_data_diferencia_acumulados_e_filtra_apen
     assert abs(float(r6["ponto_orvalho_c"][0]) - (52.0 / 3.0)) < 0.1
     # Vento passo 6h: cf=18 km/h, pf1=0 km/h, pf2=18 km/h -> média = 12 km/h
     assert abs(float(r6["vento_kmh"][0]) - 12.0) < 0.1
+
+
+def test_ecmwf_e_ukmo_exigem_sentinela_168h_e_tratam_corrida_404_grib2_como_rodada_indisponivel():
+    import inspect
+
+    from aresta_pipelines.configuracao import HORIZONTE_ANALISE_HORAS
+
+    assert inspect.signature(coletar_ecmwf_cape_open_data).parameters["passo_sentinela"].default == HORIZONTE_ANALISE_HORAS
+    assert inspect.signature(coletar_ukmo_mogreps_open_data).parameters["passo_sentinela"].default == HORIZONTE_ANALISE_HORAS
+
+    pub = [PontoProducao("publico", -19.5, -43.5)]
+    m_cape = gerar_grib2_inpe_merge_bytes(np.full((9, 9), 500.0), lat_ini=-23.0, lon_ini_360=-45.0, passo=0.5)
+    idx_cape = json.dumps({"param": "mucape", "type": "pf", "number": "1", "_offset": 0, "_length": len(m_cape)}).encode("utf-8")
+
+    # 1. Ciclo longo 00Z: apenas 144h publicado (168h ausente) -> rodada_indisponivel
+    srv_00z = ServidorHttpFake()
+    r2_00z = ClienteR2Fake()
+    srv_00z.registrar("/20261229/00z/ifs/0p25/enfo/20261229000000-144h-enfo-ef.index", idx_cape, "text/plain")
+    srv_00z.registrar("/20261229/00z/ifs/0p25/enfo/20261229000000-144h-enfo-ef.grib2", m_cape)
+    # 168h tem apenas .index sem .grib2 -> também deve permanecer indisponível
+    srv_00z.registrar("/20261229/00z/ifs/0p25/enfo/20261229000000-168h-enfo-ef.index", idx_cape, "text/plain")
+    with srv_00z:
+        r_parcial = asyncio.run(
+            coletar_ecmwf_cape_open_data(
+                0,
+                pub,
+                [],
+                r2_00z,
+                url_base=srv_00z.url_base,
+                passos_horas=(144, 168),
+                agora=datetime(2026, 12, 29, 8, 8, tzinfo=UTC),
+                atraso_retry_s=0.01,
+            )
+        )
+    assert r_parcial == {"fonte_id": "ecmwf_ifs025_ensemble_cape", "status": "rodada_indisponivel"}
+
+    # 2. Ciclo curto 06Z (ECMWF limita 06Z/18Z a 144h): sentinela adapta para 144h e coleta com sucesso
+    srv_06z = ServidorHttpFake()
+    r2_06z = ClienteR2Fake()
+    srv_06z.registrar("/20261229/06z/ifs/0p25/enfo/20261229060000-144h-enfo-ef.index", idx_cape, "text/plain")
+    srv_06z.registrar("/20261229/06z/ifs/0p25/enfo/20261229060000-144h-enfo-ef.grib2", m_cape)
+    with srv_06z:
+        r_06z = asyncio.run(
+            coletar_ecmwf_cape_open_data(
+                0,
+                pub,
+                [],
+                r2_06z,
+                url_base=srv_06z.url_base,
+                passos_horas=(144, 168),
+                agora=datetime(2026, 12, 29, 14, 10, tzinfo=UTC),
+                atraso_retry_s=0.01,
+            )
+        )
+    assert r_06z["status"] == "ok"
+
+    # 3. Corrida GCS: sentinela 168h pronto (.index + .grib2), mas passo intermediário 162h tem .index sem .grib2 -> rodada_indisponivel sem erro
+    srv_race = ServidorHttpFake()
+    r2_race = ClienteR2Fake()
+    srv_race.registrar("/20261229/00z/ifs/0p25/enfo/20261229000000-168h-enfo-ef.index", idx_cape, "text/plain")
+    srv_race.registrar("/20261229/00z/ifs/0p25/enfo/20261229000000-168h-enfo-ef.grib2", m_cape)
+    srv_race.registrar("/20261229/00z/ifs/0p25/enfo/20261229000000-162h-enfo-ef.index", idx_cape, "text/plain")
+    with srv_race:
+        r_race = asyncio.run(
+            coletar_ecmwf_cape_open_data(
+                0,
+                pub,
+                [],
+                r2_race,
+                url_base=srv_race.url_base,
+                passos_horas=(162, 168),
+                agora=datetime(2026, 12, 29, 8, 8, tzinfo=UTC),
+                atraso_retry_s=0.01,
+            )
+        )
+    assert r_race == {"fonte_id": "ecmwf_ifs025_ensemble_cape", "status": "rodada_indisponivel"}
+    assert r2_race.objetos == {}
+
+    # 4. Mesma proteção no coletor 12Z completo: .index existe em 162h sem .grib2 -> rodada_indisponivel
+    idx_12z = json.dumps({"param": "2t", "type": "pf", "number": "1", "_offset": 0, "_length": len(m_cape)}).encode("utf-8")
+    srv_12z = ServidorHttpFake()
+    r2_12z = ClienteR2Fake()
+    srv_12z.registrar("/20261229/12z/ifs/0p25/enfo/20261229120000-168h-enfo-ef.index", idx_12z, "text/plain")
+    srv_12z.registrar("/20261229/12z/ifs/0p25/enfo/20261229120000-168h-enfo-ef.grib2", m_cape)
+    srv_12z.registrar("/20261229/12z/ifs/0p25/enfo/20261229120000-162h-enfo-ef.index", idx_12z, "text/plain")
+    with srv_12z:
+        r_12z_race = asyncio.run(
+            coletar_ecmwf_ifs_ens_12z_open_data(
+                0,
+                pub,
+                [],
+                r2_12z,
+                url_base=srv_12z.url_base,
+                passos_horas=(162, 168),
+                agora=datetime(2026, 12, 29, 20, 8, tzinfo=UTC),
+                atraso_retry_s=0.01,
+            )
+        )
+    assert r_12z_race == {"fonte_id": "ecmwf_ifs025_ensemble_12z", "status": "rodada_indisponivel"}
+    assert r2_12z.objetos == {}

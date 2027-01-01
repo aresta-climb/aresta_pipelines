@@ -297,9 +297,13 @@ def executar_com_guarda_sentry[T](
     servico: str,
     contexto: str,
 ) -> T:
-    """Executa um pipeline reportando qualquer exceção não tratada ao Sentry (`fatal`) antes de propagar."""
+    """Executa um pipeline reportando exceções não tratadas ao Sentry (`fatal`) antes de propagar.
+
+    Ignora `SystemExit` e `KeyboardInterrupt` (subclasses diretas de `BaseException`) para que
+    saídas controladas via `sys.exit(1)` após erros já relatados não gerem alarmes `fatal` falsos.
+    """
     try:
         return funcao()
-    except BaseException as exc:
+    except Exception as exc:
         relatar_erro_sentry(dsn, servico, contexto, exc, nivel="fatal")
         raise

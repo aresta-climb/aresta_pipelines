@@ -57,6 +57,9 @@ from aresta_pipelines.configuracao import (
     URL_INDICE_PICOS,
     URL_INPE_MERGE_HOURLY,
     URL_OPENMETEO_S3,
+    URL_WEATHERNEXT_SPATIAL_META,
+    URL_WEATHERNEXT_STATS_BASE,
+    VARIAVEIS_WEATHERNEXT_3,
 )
 from aresta_pipelines.producao.coletor_ensemble_api import (
     MODELOS_ENSEMBLE_API,
@@ -76,6 +79,10 @@ from aresta_pipelines.producao.coletor_open_meteo_data_s3 import (
     FONTES_OPEN_METEO_DATA_S3,
     DefinicaoFonteDataS3,
     coletar_modelo_open_meteo_data_s3,
+)
+from aresta_pipelines.producao.coletor_weathernext3_producao import (
+    coletar_weathernext3_producao,
+    criar_provedor_token_service_account,
 )
 from aresta_pipelines.producao.drive_tar_append import (
     InterfaceClienteDrive,
@@ -120,6 +127,11 @@ class ConfiguracaoExecucaoProducao:
     url_gefs_s3: str = URL_GEFS_S3_PADRAO
     url_ecmwf_gcs: str = URL_ECMWF_GCS_PADRAO
     url_ukmo_mogreps_s3: str = URL_UKMO_MOGREPS_S3_PADRAO
+    url_weathernext3_gcs: str = URL_WEATHERNEXT_STATS_BASE
+    url_weathernext3_spatial_meta: str = URL_WEATHERNEXT_SPATIAL_META
+    gcp_weathernext_sa_json: str | None = None
+    provedor_token_weathernext3: Callable[[], str] | None = None
+    variaveis_weathernext3: tuple[str, ...] = VARIAVEIS_WEATHERNEXT_3
     dsn_sentry: str | None = None
     fontes_open_meteo_s3: tuple[DefinicaoFonteDataS3, ...] = FONTES_OPEN_METEO_DATA_S3
     fontes_ensemble_api: tuple[DefinicaoEnsembleApi, ...] = MODELOS_ENSEMBLE_API
@@ -128,6 +140,7 @@ class ConfiguracaoExecucaoProducao:
     incluir_open_meteo_s3: bool = True
     incluir_ensemble_api: bool = True
     incluir_ensembles_open_data: bool = True
+    incluir_weathernext3: bool = True
     incluir_dynamical_ensembles: bool = True
     incluir_goes19_glm: bool = True
     incluir_inpe_merge: bool = True
@@ -462,6 +475,8 @@ async def executar_ciclo_producao(cfg: ConfiguracaoExecucaoProducao) -> dict[str
         "ponteiros_ensemble_api": {},
         "ponteiros_ensembles_open_data": {},
         "ponteiros_dynamical": {},
+        "ultimo_ts_weathernext3": 0,
+        "rodadas_coletadas_weathernext3": [],
         "ultimo_arquivo_glm": "",
         "ultimo_ts_inpe_merge": 0,
         "ultimo_ts_imerg_late": 0,
@@ -473,6 +488,7 @@ async def executar_ciclo_producao(cfg: ConfiguracaoExecucaoProducao) -> dict[str
         cfg.incluir_open_meteo_s3
         or cfg.incluir_ensemble_api
         or cfg.incluir_ensembles_open_data
+        or cfg.incluir_weathernext3
         or cfg.incluir_dynamical_ensembles
     )
     pontos_pub: list[PontoProducao] = []
@@ -565,6 +581,39 @@ async def executar_ciclo_producao(cfg: ConfiguracaoExecucaoProducao) -> dict[str
             except Exception as exc:
                 _registrar_erro(f"open_data_ensemble:{fid_od}", exc)
         resumo["ensembles_open_data_publicados"] = publicados_od
+
+    # 2c. Google DeepMind WeatherNext 3 (0,10°, GCS Zarr v3 — $0,00)
+    if cfg.incluir_weathernext3:
+        try:
+            provedor_wn3 = cfg.provedor_token_weathernext3
+            if provedor_wn3 is None:
+                provedor_wn3 = criar_provedor_token_service_account(
+                    cfg.gcp_weathernext_sa_json or ""
+                )
+            coletadas_prev = [
+                int(ts)
+                for ts in estado.get("rodadas_coletadas_weathernext3", [])  # type: ignore[union-attr]
+            ]
+            r_wn3 = await coletar_weathernext3_producao(
+                rodadas_coletadas_ts=coletadas_prev,
+                pontos_publicos=pontos_pub,
+                pontos_calibracao=pontos_cal,
+                cliente_r2=cfg.cliente_r2,
+                provedor_token=provedor_wn3,
+                variaveis=cfg.variaveis_weathernext3,
+                url_stats_base=cfg.url_weathernext3_gcs,
+                url_spatial_meta=cfg.url_weathernext3_spatial_meta,
+                agora=agora,
+                atraso_retry_s=cfg.atraso_retry_s,
+            )
+            estado["rodadas_coletadas_weathernext3"] = r_wn3["rodadas_coletadas_ts"]
+            estado["ultimo_ts_weathernext3"] = max(
+                int(estado.get("ultimo_ts_weathernext3", 0)),  # type: ignore[arg-type]
+                int(r_wn3["ultimo_init_ts"]),  # type: ignore[arg-type]
+            )
+            resumo["weathernext3_rodadas"] = r_wn3["rodadas_publicadas"]
+        except Exception as exc:
+            _registrar_erro("weathernext_3", exc)
 
     # 3. Ensembles Dynamical.org (IFS-ENS 51, AIFS-ENS 51, GEFS 31)
     if cfg.incluir_dynamical_ensembles:

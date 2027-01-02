@@ -166,6 +166,7 @@ def _coletar_dynamical_ensemble_incremental(
     pontos_calibracao: list[PontoProducao],
     cliente_r2: InterfaceClienteR2,
     abridor_zarr: Callable[[str], zarr.Group],
+    agora: datetime,
     max_rodadas: int = 2,
 ) -> tuple[int, list[str]]:
     """Extrai rodadas novas (`init_time > ponteiro_ts`) de um ensemble da Dynamical.org para o R2."""
@@ -199,6 +200,7 @@ def _coletar_dynamical_ensemble_incremental(
     y0, y1, x0, x1 = int(ys.min()), int(ys.max()), int(xs.min()), int(xs.max())
     ry, rx = ys - y0, xs - x0
     vars_disp = [v for v in spec.variaveis if v in grp]
+    avail_us = int(agora.timestamp()) * 1_000_000
 
     chaves_pub: list[str] = []
     maior_ts = ponteiro_ts
@@ -224,11 +226,16 @@ def _coletar_dynamical_ensemble_incremental(
                 "reference_time_utc": pl.Series(np.full(total, ref_s * 1_000_000, dtype=np.int64)).cast(
                     pl.Datetime("us", "UTC")
                 ),
+                "created_at_utc": pl.Series(np.full(total, avail_us, dtype=np.int64)).cast(
+                    pl.Datetime("us", "UTC")
+                ),
                 "valid_time_utc": pl.Series(np.tile((ref_s + lead_sub) * 1_000_000, n_c)).cast(
                     pl.Datetime("us", "UTC")
                 ),
                 "lead_hours": pl.Series(np.tile(lead_h, n_c), dtype=pl.Int16),
                 "celula_id": pl.Series(np.repeat([c.celula_id for c in cels_esc], n_leads), dtype=pl.String),
+                "latitude": pl.Series(np.repeat([c.latitude for c in cels_esc], n_leads), dtype=pl.Float32),
+                "longitude": pl.Series(np.repeat([c.longitude for c in cels_esc], n_leads), dtype=pl.Float32),
             }
 
             def _ach(m_tc: np.ndarray) -> pl.Series:
@@ -240,7 +247,9 @@ def _coletar_dynamical_ensemble_incremental(
                 cols["chuva_mm"] = _ach(med)
                 cols["chuva_spread_mm"] = _ach(spr)
                 cols["chuva_p10_mm"] = _ach(qs[10.0])
+                cols["chuva_p25_mm"] = _ach(qs[25.0])
                 cols["chuva_p50_mm"] = _ach(qs[50.0])
+                cols["chuva_p75_mm"] = _ach(qs[75.0])
                 cols["chuva_p90_mm"] = _ach(qs[90.0])
                 cols["prob_chuva_0p2mm"] = _ach(_calcular_probabilidade_limiar(mm, 0.2))
                 cols["prob_chuva_2mm"] = _ach(_calcular_probabilidade_limiar(mm, 2.0))
@@ -251,11 +260,60 @@ def _coletar_dynamical_ensemble_incremental(
                     dtype=pl.List(pl.Float32),
                 )
             if "temperature_2m" in extraidos:
-                med, spr, qs = _resumir_membros_sem_warning(extraidos["temperature_2m"][:, :, ini_c:fim_c], (10.0, 50.0, 90.0))
+                med, spr, qs = _resumir_membros_sem_warning(
+                    extraidos["temperature_2m"][:, :, ini_c:fim_c], (10.0, 50.0, 90.0)
+                )
                 cols["temp_c"] = _ach(med)
                 cols["temp_spread_c"] = _ach(spr)
                 cols["temp_p10_c"] = _ach(qs[10.0])
+                cols["temp_p50_c"] = _ach(qs[50.0])
                 cols["temp_p90_c"] = _ach(qs[90.0])
+            if "dew_point_temperature_2m" in extraidos:
+                med, spr, _ = _resumir_membros_sem_warning(
+                    extraidos["dew_point_temperature_2m"][:, :, ini_c:fim_c]
+                )
+                cols["ponto_orvalho_c"] = _ach(med)
+                cols["ponto_orvalho_spread_c"] = _ach(spr)
+            if "relative_humidity_2m" in extraidos:
+                med, spr, _ = _resumir_membros_sem_warning(
+                    extraidos["relative_humidity_2m"][:, :, ini_c:fim_c]
+                )
+                cols["umidade_relativa_pct"] = _ach(med)
+                cols["umidade_relativa_spread_pct"] = _ach(spr)
+            if "wind_u_10m" in extraidos and "wind_v_10m" in extraidos:
+                u_m = extraidos["wind_u_10m"][:, :, ini_c:fim_c]
+                v_m = extraidos["wind_v_10m"][:, :, ini_c:fim_c]
+                vel_kmh = np.hypot(u_m, v_m) * np.float32(3.6)
+                vel_med, _, vel_q = _resumir_membros_sem_warning(vel_kmh, (90.0,))
+                u_med, _, _ = _resumir_membros_sem_warning(u_m)
+                v_med, _, _ = _resumir_membros_sem_warning(v_m)
+                dir_g = (np.degrees(np.arctan2(-u_med, -v_med)) + 360.0) % 360.0
+                cols["vento_u_ms"] = _ach(u_med)
+                cols["vento_v_ms"] = _ach(v_med)
+                cols["vento_kmh"] = _ach(vel_med)
+                cols["vento_p90_kmh"] = _ach(vel_q[90.0])
+                cols["vento_dir_graus"] = _ach(dir_g.astype(np.float32))
+            for var_raj in ("wind_gust_10m", "wind_gust_surface"):
+                if var_raj in extraidos:
+                    raj_kmh = extraidos[var_raj][:, :, ini_c:fim_c] * np.float32(3.6)
+                    med, _, qs = _resumir_membros_sem_warning(raj_kmh, (90.0,))
+                    cols["rajada_kmh"] = _ach(med)
+                    cols["rajada_p90_kmh"] = _ach(qs[90.0])
+            if "total_cloud_cover_atmosphere" in extraidos:
+                med, _, _ = _resumir_membros_sem_warning(
+                    extraidos["total_cloud_cover_atmosphere"][:, :, ini_c:fim_c]
+                )
+                cols["cobertura_nuvens_pct"] = _ach(med)
+            if "downward_short_wave_radiation_flux_surface" in extraidos:
+                med, _, _ = _resumir_membros_sem_warning(
+                    extraidos["downward_short_wave_radiation_flux_surface"][:, :, ini_c:fim_c]
+                )
+                cols["radiacao_solar_wm2"] = _ach(med)
+            if "pressure_reduced_to_mean_sea_level" in extraidos:
+                med, _, _ = _resumir_membros_sem_warning(
+                    extraidos["pressure_reduced_to_mean_sea_level"][:, :, ini_c:fim_c] / np.float32(100.0)
+                )
+                cols["pressao_nivel_mar_hpa"] = _ach(med)
 
             prefixo = "v2/previsoes/dynamical" if escopo == "publico" else "v2/calibracao/previsoes/dynamical"
             chave = f"{prefixo}/{particao}/{fonte_id}_{carimbo}.parquet"
@@ -333,26 +391,28 @@ async def _coletar_goes19_glm_incremental(
 
 async def _coletar_inpe_merge_incremental(
     ultimo_ts: int,
+    horas_coletadas_ts: list[int],
     agora: datetime,
     cliente_r2: InterfaceClienteR2,
     url_base: str,
     atraso_retry_s: float,
-) -> tuple[int, list[str]]:
-    """Coleta horas novas do CPTEC/INPE MERGE nas últimas 12 horas via `gribberish`."""
+) -> tuple[int, list[int], list[str]]:
+    """Coleta horas novas do CPTEC/INPE MERGE nas últimas 12 horas tolerando publicação fora de ordem."""
     hora_teto = agora.replace(minute=0, second=0, microsecond=0)
+    piso_retencao_ts = int((hora_teto - timedelta(hours=24)).timestamp())
+    coletadas = {int(ts) for ts in horas_coletadas_ts if int(ts) >= piso_retencao_ts}
     piso_janela = hora_teto - timedelta(hours=12)
-    inicio_dt = (
-        max(piso_janela, datetime.fromtimestamp(ultimo_ts, tz=UTC) + timedelta(hours=1))
-        if ultimo_ts > 0
-        else piso_janela
-    )
+
     horas: list[datetime] = []
-    cur = inicio_dt
+    cur = piso_janela
     while cur <= hora_teto:
-        horas.append(cur)
+        cur_ts = int(cur.timestamp())
+        ja_coletada = cur_ts in coletadas or (not coletadas and ultimo_ts > 0 and cur_ts <= ultimo_ts)
+        if not ja_coletada:
+            horas.append(cur)
         cur += timedelta(hours=1)
     if not horas:
-        return ultimo_ts, []
+        return ultimo_ts, sorted(coletadas), []
 
     base = url_base.rstrip("/")
     chaves_pub: list[str] = []
@@ -368,7 +428,8 @@ async def _coletar_inpe_merge_incremental(
                 continue
             resp.raise_for_status()
             lats, lons, mm = extrair_chuva_brasil_grib2(resp.content)
-            ts_us = int(h_dt.timestamp() * 1_000_000)
+            ts_s = int(h_dt.timestamp())
+            ts_us = ts_s * 1_000_000
             df = pl.DataFrame(
                 {
                     "hora_fim_utc": pl.Series(np.full(len(mm), ts_us, dtype=np.int64)).cast(
@@ -383,8 +444,9 @@ async def _coletar_inpe_merge_incremental(
             chave = f"v2/observacoes/inpe_merge/{part}/merge_{h_dt.strftime('%Y%m%d%H')}Z.parquet"
             cliente_r2.publicar_objeto(chave, _df_para_parquet_bytes(df), "application/vnd.apache.parquet")
             chaves_pub.append(chave)
-            maior_ts = max(maior_ts, int(h_dt.timestamp()))
-    return maior_ts, chaves_pub
+            coletadas.add(ts_s)
+            maior_ts = max(maior_ts, ts_s)
+    return maior_ts, sorted(coletadas), chaves_pub
 
 
 def _coletar_satelite_dynamical_incremental(
@@ -397,7 +459,7 @@ def _coletar_satelite_dynamical_incremental(
     pasta_raiz_drive_id: str | None = None,
     usar_append_tar: bool = False,
 ) -> tuple[int, list[dict[str, object]]]:
-    """Coleta quadros novos de IMERG Late (R2) ou CHIRPS Preliminary (R2 ou append no `.tar` Drive)."""
+    """Coleta quadros novos de IMERG Late (com `qualidade_imerg` + catálogo `quadros`) ou CHIRPS."""
     spec = MAPA_FONTES_DYNAMICAL[fonte_id]
     grp = abridor_zarr(spec.url_icechunk)
     tempo_s = _array_tempo_para_segundos(grp["time"])
@@ -420,29 +482,44 @@ def _coletar_satelite_dynamical_incremental(
         np.asarray(grp["precipitation_surface"][t_start:t_stop, y0 : y1 + 1, x0 : x1 + 1], dtype=np.float32)
         * np.float32(passo_s)
     )
-    por_dia: dict[date, list[tuple[int, np.ndarray, np.ndarray, np.ndarray]]] = {}
+    tem_qualidade = "precipitation_quality_index_surface" in grp
+    qual_all = (
+        np.asarray(
+            grp["precipitation_quality_index_surface"][t_start:t_stop, y0 : y1 + 1, x0 : x1 + 1],
+            dtype=np.float32,
+        )
+        if tem_qualidade
+        else None
+    )
+
+    por_dia: dict[date, list[tuple[int, np.ndarray, np.ndarray, np.ndarray, np.ndarray | None]]] = {}
     for loc_i, g_i in enumerate(range(t_start, t_stop)):
         ts_val = int(tempo_s[g_i])
         d_utc = datetime.fromtimestamp(ts_val, tz=UTC).date()
         fatia = mm_all[loc_i]
         ry, rx = np.nonzero(np.isfinite(fatia) & (fatia > 0.0))
-        por_dia.setdefault(d_utc, []).append((ts_val, lats_sub[ry], lons_sub[rx], fatia[ry, rx]))
+        q_sel = qual_all[loc_i, ry, rx] if qual_all is not None else None
+        por_dia.setdefault(d_utc, []).append((ts_val, lats_sub[ry], lons_sub[rx], fatia[ry, rx], q_sel))
 
     resultados: list[dict[str, object]] = []
     carimbo = agora.strftime("%Y%m%dT%H%M%SZ")
     for d_utc, blocos in sorted(por_dia.items()):
-        ts_arr = np.concatenate([np.full(len(b[3]), b[0] * 1_000_000, dtype=np.int64) for b in blocos if len(b[3]) > 0]) if any(len(b[3]) > 0 for b in blocos) else np.empty(0, dtype=np.int64)
-        lat_arr = np.concatenate([b[1] for b in blocos if len(b[3]) > 0]) if len(ts_arr) > 0 else np.empty(0, dtype=np.float32)
-        lon_arr = np.concatenate([b[2] for b in blocos if len(b[3]) > 0]) if len(ts_arr) > 0 else np.empty(0, dtype=np.float32)
-        mm_arr = np.concatenate([b[3] for b in blocos if len(b[3]) > 0]) if len(ts_arr) > 0 else np.empty(0, dtype=np.float32)
-        df = pl.DataFrame(
-            {
-                "quadro_utc": pl.Series(ts_arr).cast(pl.Datetime("us", "UTC")),
-                "latitude": pl.Series(lat_arr, dtype=pl.Float32),
-                "longitude": pl.Series(lon_arr, dtype=pl.Float32),
-                "chuva_mm": pl.Series(mm_arr, dtype=pl.Float32),
-            }
-        )
+        blocos_pos = [b for b in blocos if len(b[3]) > 0]
+        ts_arr = np.concatenate([np.full(len(b[3]), b[0] * 1_000_000, dtype=np.int64) for b in blocos_pos]) if blocos_pos else np.empty(0, dtype=np.int64)
+        lat_arr = np.concatenate([b[1] for b in blocos_pos]) if blocos_pos else np.empty(0, dtype=np.float32)
+        lon_arr = np.concatenate([b[2] for b in blocos_pos]) if blocos_pos else np.empty(0, dtype=np.float32)
+        mm_arr = np.concatenate([b[3] for b in blocos_pos]) if blocos_pos else np.empty(0, dtype=np.float32)
+        cols_df: dict[str, object] = {
+            "quadro_utc": pl.Series(ts_arr).cast(pl.Datetime("us", "UTC")),
+            "latitude": pl.Series(lat_arr, dtype=pl.Float32),
+            "longitude": pl.Series(lon_arr, dtype=pl.Float32),
+            "chuva_mm": pl.Series(mm_arr, dtype=pl.Float32),
+        }
+        if qual_all is not None:
+            q_arr = np.concatenate([b[4] for b in blocos_pos if b[4] is not None]) if blocos_pos else np.empty(0, dtype=np.float32)
+            cols_df["qualidade_imerg"] = pl.Series(q_arr, dtype=pl.Float32)
+
+        df = pl.DataFrame(cols_df)
         bytes_pq = _df_para_parquet_bytes(df)
         part = f"ano={d_utc.year:04d}/mes={d_utc.month:02d}/dia={d_utc.day:02d}"
         if usar_append_tar:
@@ -461,7 +538,17 @@ def _coletar_satelite_dynamical_incremental(
         else:
             chave = f"v2/observacoes/imerg_late/{part}/imerg_{carimbo}.parquet"
             cliente_r2.publicar_objeto(chave, bytes_pq, "application/vnd.apache.parquet")
-            resultados.append({"status": "ok", "data_utc": d_utc.isoformat(), "chave": chave})
+            df_quadros = pl.DataFrame(
+                {
+                    "quadro_utc": pl.Series([b[0] * 1_000_000 for b in blocos], dtype=pl.Int64).cast(
+                        pl.Datetime("us", "UTC")
+                    ),
+                    "celulas_com_chuva": pl.Series([len(b[3]) for b in blocos], dtype=pl.Int32),
+                }
+            )
+            chave_q = f"v2/observacoes/imerg_late/{part}/imerg_quadros_{carimbo}.parquet"
+            cliente_r2.publicar_objeto(chave_q, _df_para_parquet_bytes(df_quadros), "application/vnd.apache.parquet")
+            resultados.append({"status": "ok", "data_utc": d_utc.isoformat(), "chave": chave, "chave_quadros": chave_q})
 
     return int(tempo_s[t_stop - 1]), resultados
 
@@ -479,6 +566,7 @@ async def executar_ciclo_producao(cfg: ConfiguracaoExecucaoProducao) -> dict[str
         "rodadas_coletadas_weathernext3": [],
         "ultimo_arquivo_glm": "",
         "ultimo_ts_inpe_merge": 0,
+        "horas_coletadas_inpe_merge": [],
         "ultimo_ts_imerg_late": 0,
         "ultimo_ts_chirps_prelim": 0,
     }
@@ -628,6 +716,7 @@ async def executar_ciclo_producao(cfg: ConfiguracaoExecucaoProducao) -> dict[str
                     pontos_cal,
                     cfg.cliente_r2,
                     cfg.abridor_zarr,
+                    agora,
                 )
                 pont_dyn[fid] = novo_ts
                 publicados_dyn[fid] = len(chaves)
@@ -653,14 +742,20 @@ async def executar_ciclo_producao(cfg: ConfiguracaoExecucaoProducao) -> dict[str
     # 5. CPTEC / INPE MERGE (chuva horária)
     if cfg.incluir_inpe_merge:
         try:
-            novo_ts_m, chaves_m = await _coletar_inpe_merge_incremental(
+            horas_prev_m = [
+                int(ts)
+                for ts in estado.get("horas_coletadas_inpe_merge", [])  # type: ignore[union-attr]
+            ]
+            novo_ts_m, horas_col_m, chaves_m = await _coletar_inpe_merge_incremental(
                 int(estado.get("ultimo_ts_inpe_merge", 0)),
+                horas_prev_m,
                 agora,
                 cfg.cliente_r2,
                 cfg.url_inpe_merge,
                 cfg.atraso_retry_s,
             )
             estado["ultimo_ts_inpe_merge"] = novo_ts_m
+            estado["horas_coletadas_inpe_merge"] = horas_col_m
             resumo["inpe_merge_chaves"] = len(chaves_m)
         except Exception as exc:
             _registrar_erro("inpe_merge", exc)

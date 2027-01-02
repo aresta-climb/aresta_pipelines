@@ -6,11 +6,13 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 from datetime import UTC, date, datetime
 from pathlib import Path
 
 import numpy as np
+import polars as pl
 import zarr
 import zstandard as zstd
 
@@ -76,14 +78,62 @@ def _preparar_stores_dynamical(tmp_path: Path, agora: datetime) -> dict[str, zar
         data=np.full((1, 2, 2, 3, 3), 23.0, dtype=np.float32),
         dimension_names=("init_time", "lead_time", "ensemble_member", "latitude", "longitude"),
     )
+    g_ens.create_array(
+        "dew_point_temperature_2m",
+        data=np.full((1, 2, 2, 3, 3), 18.0, dtype=np.float32),
+        dimension_names=("init_time", "lead_time", "ensemble_member", "latitude", "longitude"),
+    )
+    g_ens.create_array(
+        "wind_u_10m",
+        data=np.full((1, 2, 2, 3, 3), 3.0, dtype=np.float32),
+        dimension_names=("init_time", "lead_time", "ensemble_member", "latitude", "longitude"),
+    )
+    g_ens.create_array(
+        "wind_v_10m",
+        data=np.full((1, 2, 2, 3, 3), 4.0, dtype=np.float32),
+        dimension_names=("init_time", "lead_time", "ensemble_member", "latitude", "longitude"),
+    )
+    g_ens.create_array(
+        "wind_gust_10m",
+        data=np.full((1, 2, 2, 3, 3), 10.0, dtype=np.float32),
+        dimension_names=("init_time", "lead_time", "ensemble_member", "latitude", "longitude"),
+    )
+    g_ens.create_array(
+        "total_cloud_cover_atmosphere",
+        data=np.full((1, 2, 2, 3, 3), 65.0, dtype=np.float32),
+        dimension_names=("init_time", "lead_time", "ensemble_member", "latitude", "longitude"),
+    )
+    g_ens.create_array(
+        "downward_short_wave_radiation_flux_surface",
+        data=np.full((1, 2, 2, 3, 3), 420.0, dtype=np.float32),
+        dimension_names=("init_time", "lead_time", "ensemble_member", "latitude", "longitude"),
+    )
+    g_ens.create_array(
+        "pressure_reduced_to_mean_sea_level",
+        data=np.full((1, 2, 2, 3, 3), 101325.0, dtype=np.float32),
+        dimension_names=("init_time", "lead_time", "ensemble_member", "latitude", "longitude"),
+    )
 
-    # IMERG Late (hoje 00Z)
+    # IMERG Late (hoje 00Z + 00:30Z seco para exercitar qualidade_imerg e quadros)
     g_im = zarr.open_group(tmp_path / "im.zarr", mode="w")
-    at = g_im.create_array("time", data=np.array([t_init], dtype=np.int64), dimension_names=("time",))
+    at = g_im.create_array(
+        "time",
+        data=np.array([t_init, t_init + 1800], dtype=np.int64),
+        dimension_names=("time",),
+    )
     at.attrs["units"] = "seconds since 1970-01-01"
     g_im.create_array("latitude", data=np.array([-19.5], dtype=np.float64), dimension_names=("latitude",))
     g_im.create_array("longitude", data=np.array([-43.5], dtype=np.float64), dimension_names=("longitude",))
-    g_im.create_array("precipitation_surface", data=np.full((1, 1, 1), 0.001, dtype=np.float32), dimension_names=("time", "latitude", "longitude"))
+    g_im.create_array(
+        "precipitation_surface",
+        data=np.array([[[0.001]], [[0.0]]], dtype=np.float32),
+        dimension_names=("time", "latitude", "longitude"),
+    )
+    g_im.create_array(
+        "precipitation_quality_index_surface",
+        data=np.array([[[0.85]], [[0.90]]], dtype=np.float32),
+        dimension_names=("time", "latitude", "longitude"),
+    )
 
     # CHIRPS Preliminary (dia fechado D-5 = 2026-12-23)
     g_ch = zarr.open_group(tmp_path / "ch.zarr", mode="w")
@@ -470,3 +520,226 @@ def test_inpe_merge_lookback_inicial_12h_captura_quadros_com_atraso_de_publicaca
     estado = ler_json_r2(r2, CHAVE_ESTADO_COLETA_ESTENDIDA)
     assert estado is not None
     assert estado["ultimo_ts_inpe_merge"] == int(datetime(2026, 12, 28, 7, 0, tzinfo=UTC).timestamp())
+
+
+def test_paridade_colunas_dynamical_imerg_e_merge_fora_de_ordem(tmp_path: Path):
+    agora = datetime(2026, 12, 28, 12, 30, tzinfo=UTC)
+    t_init = int(datetime(2026, 12, 28, 0, 0, tzinfo=UTC).timestamp())
+    stores = _preparar_stores_dynamical(tmp_path, agora)
+
+    # GEFS com relative_humidity_2m e wind_gust_surface (paridade completa)
+    g_gefs = zarr.open_group(tmp_path / "gefs.zarr", mode="w")
+    ai = g_gefs.create_array("init_time", data=np.array([t_init], dtype=np.int64), dimension_names=("init_time",))
+    ai.attrs["units"] = "seconds since 1970-01-01"
+    al = g_gefs.create_array("lead_time", data=np.array([0, 3 * 3600], dtype=np.int64), dimension_names=("lead_time",))
+    al.attrs["units"] = "seconds since 1970-01-01"
+    g_gefs.create_array("latitude", data=np.array([-19.5], dtype=np.float64), dimension_names=("latitude",))
+    g_gefs.create_array("longitude", data=np.array([-43.5], dtype=np.float64), dimension_names=("longitude",))
+    g_gefs.create_array(
+        "relative_humidity_2m",
+        data=np.full((1, 2, 2, 1, 1), 78.0, dtype=np.float32),
+        dimension_names=("init_time", "lead_time", "ensemble_member", "latitude", "longitude"),
+    )
+    g_gefs.create_array(
+        "wind_gust_surface",
+        data=np.full((1, 2, 2, 1, 1), 8.0, dtype=np.float32),
+        dimension_names=("init_time", "lead_time", "ensemble_member", "latitude", "longitude"),
+    )
+
+    srv = ServidorHttpFake()
+    r2 = ClienteR2Fake()
+    srv.registrar("/v4/indice.binarypb", gerar_indice_binarypb_bytes([("cipo", "Cipó", "S", "MG", -19.5, -43.5)]))
+    # Tick 1: MERGE 10Z já existe, mas 09Z ainda retorna 404 (publicação fora de ordem)
+    srv.registrar(
+        "/merge/2026/12/28/MERGE_CPTEC_2026122810.grib2",
+        gerar_grib2_inpe_merge_bytes(
+            np.array([[1.0]], dtype=np.float64), lat_ini=-19.55, lon_ini_360=316.45, dia=28, hora=10
+        ),
+    )
+
+    def _abridor(url: str) -> zarr.Group:
+        if "imerg" in url:
+            return stores["imerg"]
+        if "gefs" in url:
+            return g_gefs
+        return stores["ens"]
+
+    with srv:
+        cfg = ConfiguracaoExecucaoProducao(
+            cliente_r2=r2,
+            url_indice_picos=f"{srv.url_base}/v4/indice.binarypb",
+            url_inpe_merge=f"{srv.url_base}/merge",
+            incluir_open_meteo_s3=False,
+            incluir_ensemble_api=False,
+            incluir_ensembles_open_data=False,
+            incluir_weathernext3=False,
+            incluir_dynamical_ensembles=True,
+            incluir_goes19_glm=False,
+            incluir_inpe_merge=True,
+            incluir_imerg_late=True,
+            incluir_chirps_prelim=False,
+            fontes_dynamical_ensembles=("ecmwf_ifs_ens", "noaa_gefs"),
+            atraso_retry_s=0.001,
+            agora=agora,
+            abridor_zarr=_abridor,
+        )
+        res1 = asyncio.run(executar_ciclo_producao(cfg))
+
+        # Tick 2: MERGE 09Z chega atrasado (deve ser coletado mesmo com 10Z já coletado!)
+        srv.registrar(
+            "/merge/2026/12/28/MERGE_CPTEC_2026122809.grib2",
+            gerar_grib2_inpe_merge_bytes(
+                np.array([[2.5]], dtype=np.float64), lat_ini=-19.55, lon_ini_360=316.45, dia=28, hora=9
+            ),
+        )
+        res2 = asyncio.run(executar_ciclo_producao(cfg))
+
+    assert res1["erros"] == []
+    assert res2["erros"] == []
+
+    # 1. Dynamical IFS-ENS deve preservar TODAS as colunas do backfill + metadados R2 v2
+    raw_ifs = r2.baixar_objeto("v2/previsoes/dynamical/ano=2026/mes=12/dia=28/ecmwf_ifs_ens_20261228T000000Z.parquet")
+    assert raw_ifs is not None
+    df_ifs = pl.read_parquet(io.BytesIO(raw_ifs))
+    esperadas_ifs = {
+        "reference_time_utc",
+        "created_at_utc",
+        "valid_time_utc",
+        "lead_hours",
+        "celula_id",
+        "latitude",
+        "longitude",
+        "chuva_mm",
+        "chuva_spread_mm",
+        "chuva_p10_mm",
+        "chuva_p25_mm",
+        "chuva_p50_mm",
+        "chuva_p75_mm",
+        "chuva_p90_mm",
+        "prob_chuva_0p2mm",
+        "prob_chuva_2mm",
+        "prob_chuva_10mm",
+        "chuva_membros_mm",
+        "temp_c",
+        "temp_spread_c",
+        "temp_p10_c",
+        "temp_p50_c",
+        "temp_p90_c",
+        "ponto_orvalho_c",
+        "ponto_orvalho_spread_c",
+        "vento_u_ms",
+        "vento_v_ms",
+        "vento_kmh",
+        "vento_p90_kmh",
+        "vento_dir_graus",
+        "rajada_kmh",
+        "rajada_p90_kmh",
+        "cobertura_nuvens_pct",
+        "radiacao_solar_wm2",
+        "pressao_nivel_mar_hpa",
+    }
+    assert esperadas_ifs <= set(df_ifs.columns)
+    assert np.isclose(df_ifs["ponto_orvalho_c"][0], 18.0)
+    assert np.isclose(df_ifs["vento_kmh"][0], 18.0)
+    assert np.isclose(df_ifs["rajada_p90_kmh"][0], 36.0)
+    assert np.isclose(df_ifs["cobertura_nuvens_pct"][0], 65.0)
+    assert np.isclose(df_ifs["radiacao_solar_wm2"][0], 420.0)
+    assert np.isclose(df_ifs["pressao_nivel_mar_hpa"][0], 1013.25)
+
+    # 2. Dynamical GEFS deve preservar umidade_relativa_pct e rajada (wind_gust_surface)
+    raw_gefs = r2.baixar_objeto("v2/previsoes/dynamical/ano=2026/mes=12/dia=28/noaa_gefs_20261228T000000Z.parquet")
+    assert raw_gefs is not None
+    df_gefs = pl.read_parquet(io.BytesIO(raw_gefs))
+    assert {"umidade_relativa_pct", "umidade_relativa_spread_pct", "rajada_kmh", "rajada_p90_kmh"} <= set(df_gefs.columns)
+    assert np.isclose(df_gefs["umidade_relativa_pct"][0], 78.0)
+    assert np.isclose(df_gefs["rajada_kmh"][0], 28.8)
+
+    # 3. IMERG Late deve preservar qualidade_imerg E publicar catálogo de quadros (incluindo quadro seco 00:30Z)
+    raw_im = r2.baixar_objeto("v2/observacoes/imerg_late/ano=2026/mes=12/dia=28/imerg_20261228T123000Z.parquet")
+    raw_im_q = r2.baixar_objeto("v2/observacoes/imerg_late/ano=2026/mes=12/dia=28/imerg_quadros_20261228T123000Z.parquet")
+    assert raw_im is not None
+    assert raw_im_q is not None
+    df_im = pl.read_parquet(io.BytesIO(raw_im))
+    assert "qualidade_imerg" in df_im.columns
+    assert np.isclose(df_im["qualidade_imerg"][0], 0.85)
+    df_im_q = pl.read_parquet(io.BytesIO(raw_im_q))
+    assert df_im_q.height == 2
+    assert df_im_q["celulas_com_chuva"].to_list() == [1, 0]
+
+    # 4. INPE MERGE deve coletar a hora 09Z atrasada no tick 2 sem perdê-la
+    assert res1["inpe_merge_chaves"] == 1
+    assert res2["inpe_merge_chaves"] == 1
+    assert r2.baixar_objeto("v2/observacoes/inpe_merge/ano=2026/mes=12/dia=28/merge_2026122809Z.parquet") is not None
+
+
+def test_inpe_merge_nao_faz_requisicao_quando_janela_12h_ja_esta_coberta():
+    agora = datetime(2026, 12, 28, 12, 30, tzinfo=UTC)
+    r2 = ClienteR2Fake()
+    salvar_json_r2(
+        r2,
+        CHAVE_ESTADO_COLETA_ESTENDIDA,
+        {
+            "versao_schema": 1,
+            "ultimo_ts_inpe_merge": int(datetime(2026, 12, 28, 12, 0, tzinfo=UTC).timestamp()),
+            "horas_coletadas_inpe_merge": [],
+        },
+    )
+    srv = ServidorHttpFake()
+    with srv:
+        cfg = ConfiguracaoExecucaoProducao(
+            cliente_r2=r2,
+            url_inpe_merge=f"{srv.url_base}/merge",
+            incluir_open_meteo_s3=False,
+            incluir_ensemble_api=False,
+            incluir_ensembles_open_data=False,
+            incluir_weathernext3=False,
+            incluir_dynamical_ensembles=False,
+            incluir_goes19_glm=False,
+            incluir_inpe_merge=True,
+            incluir_imerg_late=False,
+            incluir_chirps_prelim=False,
+            atraso_retry_s=0.001,
+            agora=agora,
+        )
+        res = asyncio.run(executar_ciclo_producao(cfg))
+    assert res["erros"] == []
+    assert res["inpe_merge_chaves"] == 0
+    assert srv.cabecalhos_requisicoes == []
+
+
+def test_imerg_late_dia_totalmente_seco_preserva_schema_qualidade_e_quadros(tmp_path: Path):
+    agora = datetime(2026, 12, 28, 12, 30, tzinfo=UTC)
+    t_init = int(datetime(2026, 12, 28, 0, 0, tzinfo=UTC).timestamp())
+    g_im = zarr.open_group(tmp_path / "im_seco.zarr", mode="w")
+    at = g_im.create_array("time", data=np.array([t_init], dtype=np.int64), dimension_names=("time",))
+    at.attrs["units"] = "seconds since 1970-01-01"
+    g_im.create_array("latitude", data=np.array([-19.5], dtype=np.float64), dimension_names=("latitude",))
+    g_im.create_array("longitude", data=np.array([-43.5], dtype=np.float64), dimension_names=("longitude",))
+    g_im.create_array("precipitation_surface", data=np.zeros((1, 1, 1), dtype=np.float32), dimension_names=("time", "latitude", "longitude"))
+    g_im.create_array("precipitation_quality_index_surface", data=np.ones((1, 1, 1), dtype=np.float32), dimension_names=("time", "latitude", "longitude"))
+
+    r2 = ClienteR2Fake()
+    cfg = ConfiguracaoExecucaoProducao(
+        cliente_r2=r2,
+        incluir_open_meteo_s3=False,
+        incluir_ensemble_api=False,
+        incluir_ensembles_open_data=False,
+        incluir_weathernext3=False,
+        incluir_dynamical_ensembles=False,
+        incluir_goes19_glm=False,
+        incluir_inpe_merge=False,
+        incluir_imerg_late=True,
+        incluir_chirps_prelim=False,
+        agora=agora,
+        abridor_zarr=lambda _: g_im,
+    )
+    res = asyncio.run(executar_ciclo_producao(cfg))
+    assert res["erros"] == []
+    raw_im = r2.baixar_objeto("v2/observacoes/imerg_late/ano=2026/mes=12/dia=28/imerg_20261228T123000Z.parquet")
+    assert raw_im is not None
+    df_im = pl.read_parquet(io.BytesIO(raw_im))
+    assert df_im.height == 0
+    assert "qualidade_imerg" in df_im.columns
+    raw_q = r2.baixar_objeto("v2/observacoes/imerg_late/ano=2026/mes=12/dia=28/imerg_quadros_20261228T123000Z.parquet")
+    assert raw_q is not None
+    assert pl.read_parquet(io.BytesIO(raw_q))["celulas_com_chuva"].to_list() == [0]
